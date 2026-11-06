@@ -1,0 +1,187 @@
+# GitLoop
+
+GitHub-native decisions and tasks for teams running coding agents. A lead resolves a decision into a plan, the merged plan becomes issues, runners turn tasks into PRs in parallel worktrees, and the `gitloop/audit` check verifies each PR against the plan.
+
+GitHub Issues and labels hold the state. The plan on the base branch is the only source of authority.
+
+This is the core loop MVP. **It has not yet been run against real GitHub.** See [Known limitations](#known-limitations).
+
+## Install
+
+You need Go 1.27.3 or later, git, a `github.com` remote named `origin`, and a Unix system.
+
+```sh
+go install github.com/IlanEiland1/gitloop/cmd/gitloop@<version>
+```
+
+GitHub auth comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
+
+## Set up a repository
+
+From the repository root:
+
+```sh
+gitloop init --version v1.2.3
+```
+
+`init` writes `.gitloop/config.yml`, `.gitignore` entries and `.github/workflows/gitloop.yml`, and creates the labels. Existing config and workflow files are left alone, and nothing is committed.
+
+`--version` is what CI installs with `go install`, so **it needs a published tag** (or a commit hash on the remote). `latest` and branch names are refused, since they could change what CI runs without a review.
+
+Then:
+
+1. In `.gitloop/config.yml`, give each domain `users: [...]` or `team: org/slug`. Team domains need a `GITLOOP_ORG_TOKEN` repository secret, because the default token can't read team membership.
+2. Commit and merge the generated files.
+3. Make `gitloop/audit` a required status check on the base branch.
+4. Run `gitloop doctor`. It exits non-zero only on errors.
+
+Each developer also writes `~/.gitloop/config.yml`:
+
+```yaml
+identity:
+  domain: backend              # your decision inbox and task pool
+  github_handle: your-handle
+runner:
+  exec_command: claude -p --dangerously-skip-permissions < .gitloop/context.md   # required for `start`
+  pre_submit_checks: ["make lint"]   # optional, run before every push
+  # Defaults:
+  # concurrency: 2
+  # worktree_dir: .gitloop/workers
+  # session_command: claude "$(cat .gitloop/session.md)"
+  # task_timeout: 60m
+  # poll_interval: 30s
+```
+
+## The loop
+
+Run commands from the repository root. An issue argument is `42` or a quoted `'#42'`: an unquoted `#42` is a shell comment.
+
+| Step | Command | What happens |
+| --- | --- | --- |
+| Open | `gitloop decision new --domain product --title "..." [--context "..."]` | Opens a decision issue |
+| Claim | `gitloop decision claim 42` | A domain member takes it, atomically |
+| Deliberate | `gitloop decision session 42` | Runs `session_command` in a throwaway worktree. Only `.gitloop/plans/decision-42.yml` is kept |
+| Resolve | `gitloop decision resolve 42` | Pushes the plan alone on `gitloop/d42/plan` and opens a PR |
+| Merge | GitHub, once `gitloop/audit` passes | CI runs `gitloop spawn`, which creates the issues and closes the decision |
+| Run | `gitloop start` (`--once` to poll once) | Runs ready tasks in your domain: agent, rebase, boundary check, checks, push, PR |
+| Merge | GitHub, once `gitloop/audit` passes | `Closes #N` completes the task, which releases whatever depends on it |
+
+Other commands: `decision list [--domain d]`, `decision release 42`, `decision dismiss 42 --reason "..."`, `plan validate <file>`, `task list`, `task release 108`.
+
+A blocked or failed task stays blocked, with a comment saying why, until someone runs `gitloop task release`. In `gitloop start`, the first interrupt stops claiming and waits for running tasks; the second cancels them and returns them to the pool.
+
+## Plan schema: changes from the spec
+
+The plan lives at `.gitloop/plans/decision-<id>.yml`, and unknown fields are errors. Compared with section 4.2 of the spec:
+
+- **`key` is new and required** on every task and delegated decision, unique across both, matching `^[a-z0-9-]+$`.
+- **`acceptance_criteria` is gone**, and using it is an error. It splits into `checks` (commands that must exit 0) and `criteria` (prose for the agent and the reviewer).
+- **`merge` is new**: `auto` or `review`, default `review`. `auto` enables auto-merge only if `gitloop/audit` is confirmed as a required check.
+- **`depends_on` is new**: keys from either section. Cycles and unknown keys are errors.
+- **A plan needs at least one task or delegated decision.** With neither, dismiss the decision.
+
+```yaml
+version: "1.0"
+decision_id: 42
+domain: product
+title: "Multi-Tenant User Onboarding Flow"
+status: resolved
+summary: |
+  Implement a 3-step progressive onboarding sequence.
+architectural_contract: "specs/onboarding-contract.json"
+
+delegated_decisions:
+  - key: onboarding-state-storage
+    domain: backend
+    title: "Onboarding State Storage Engine"
+    context: "Session flags or a dedicated onboarding entity?"
+    assigned_team: backend-leads       # informational; the domain decides who may claim
+
+spawned_tasks:
+  - key: onboarding-route-shell
+    domain: frontend
+    title: "Scaffold onboarding route shell and state machine"
+    allowed_paths:
+      - "apps/web/src/routes/onboarding/**"
+    checks:
+      - "pnpm --filter web test"
+    criteria:
+      - "Route /onboarding renders without console errors"
+    depends_on:
+      - onboarding-state-storage
+    merge: review
+```
+
+A task whose dependency was dismissed is blocked, with a comment naming it.
+
+Other corrections to the spec: `claude --prompt-file` doesn't exist, so use the `exec_command` above; and task branches always have a slug, as in `gitloop/d42/t108-create-schema`.
+
+## Security model
+
+**Worktrees isolate files, not privileges.** Agents run as you. The runner removes `GH_TOKEN` and `GITHUB_TOKEN` from an agent's environment, but it can still reach your `gh` login, ssh agent and git credential helpers.
+
+**The audit gate is the real enforcement.** `gitloop/audit` runs on the base branch's copy of the workflow and fails closed. It takes authority from the plan and config on the base branch and from the PR author GitHub recorded, never from files on the PR's head (except a plan PR's own plan). It checks:
+
+- **Lineage:** the PR traces to a real decision or a task in a merged plan.
+- **Authority:** a plan PR's author is an assignee of the decision and a member of its domain. A task's plan must have merged through its plan branch, from such a member.
+- **Boundary:** a task PR stays inside `allowed_paths`, and a plan PR changes only its plan file.
+
+The audit only protects you if it is a required check.
+
+**A session's limits.** A session discards file changes and commits, but it can't stop an agent pushing with your credentials. Branches or tags it creates survive, and are named in a warning.
+
+## Deferred features
+
+Not in this MVP:
+
+- The section 6 dashboard. `gitloop start` prints a plain log
+- The web HUD (`:4848`)
+- Worker attach
+- Section 7.3 release decisions
+- Commit signing and its audit check
+- Projects v2 sync. Labels are the source of truth
+
+## Known limitations
+
+**Unverified against GitHub**
+
+- Not yet run against real GitHub. `refs/gitloop/claims/*` acceptance, the workflow, and the Trees-based symlink walk are unverified.
+- A PR can likely add a workflow with a job named `gitloop/audit` that reports a passing check of the same name on the same commit (recalled GitHub behaviour, untested). Mitigate with code owners and required reviews on `.github/`, credentials without the `workflow` scope, or an org ruleset's required workflow.
+- From memory of GitHub's concurrency (unverified), three or more plan merges in quick succession can drop a pending spawn run, so a plan silently doesn't spawn. Recover by running `gitloop spawn` with no `--changed-since`.
+- From memory (unverified), GitHub only honours `Closes #N` on PRs into the default branch. With any other `base_branch`, merged tasks would stay open and their dependents would wait.
+
+**Runner**
+
+- Two `gitloop start` runs for one login aren't supported: the second can release the first's live tasks and remove its worktrees.
+- Git runs detached from the terminal, so passphrase ssh keys need an agent, and unknown host keys fail. Use ssh-agent or a credential helper.
+- An agent survives `kill -9` of the runner in its own process group.
+- Required-check detection reads classic branch protection, not rulesets. `merge: auto` is skipped if it can't confirm the check is required, and may fail on squash-only repos.
+- Unix only.
+
+**Boundaries and exposure**
+
+- `allowed_paths: **` lets a task change `.gitloop/config.yml` and `.github/workflows/`; only `.gitloop/plans/` is always out of bounds.
+- A net-diff boundary check means intermediate commits can carry out-of-bounds content into pushed history.
+- Failure comments post the agent's output unfiltered to the issue; don't run on public repos with secrets in the agent's environment.
+- Claim refs aren't deleted after a task closes. Branches or tags an agent creates during a session survive, and are named in a warning.
+
+**Plans and dependencies**
+
+- `depends_on` on a delegated decision is recorded but not enforced: that decision can be claimed before its dependencies finish. It works on tasks.
+- `decision session` leaves the plan untracked in your checkout, so `git pull` refuses to overwrite it once the plan has merged. Delete your local copy first.
+- `start`, `claim` and `resolve` read the repo config from your checkout, so pull after a domain is added, or they can refuse it as unknown.
+
+**Assumptions at review**
+
+- A lead's plan may spawn tasks in any domain.
+- Each developer belongs to one domain.
+- Failed tasks aren't retried automatically; `gitloop task release` re-queues.
+- Someone with repo write access could edit a task issue's metadata to point at a different task in the same plan.
+
+## Development
+
+```sh
+go vet ./... && go test ./...
+```
+
+`-race` also needs a C compiler. Tests never touch the network: they use `gh.Fake`, real git against a bare origin in a temp directory, and shell-script stub agents. `e2e/` runs the whole loop across packages, though not the CLI wiring, which needs a real GitHub client.
