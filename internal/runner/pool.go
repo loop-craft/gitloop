@@ -172,17 +172,37 @@ func (p *Pool) startReadyTasks(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// dependencyCandidates lists every issue a dependency key could resolve to.
+// dependencyCandidates lists every issue a dependency key could resolve to, and the
+// parent decisions. Decisions are read first: a parent seen closed then proves spawn
+// had finished before the tasks were listed, so a key missing from them is missing.
 func (p *Pool) dependencyCandidates(ctx context.Context) ([]gh.Issue, error) {
-	tasks, err := p.Client.ListIssues(ctx, []string{state.LabelTask}, "all")
-	if err != nil {
-		return nil, fmt.Errorf("list tasks: %w", err)
-	}
 	decisions, err := p.Client.ListIssues(ctx, []string{state.LabelDecision}, "all")
 	if err != nil {
 		return nil, fmt.Errorf("list decisions: %w", err)
 	}
+	tasks, err := p.Client.ListIssues(ctx, []string{state.LabelTask}, "all")
+	if err != nil {
+		return nil, fmt.Errorf("list tasks: %w", err)
+	}
 	return slices.Concat(tasks, decisions), nil
+}
+
+// withParent returns all with the parent decision added, if some key has no issue
+// and the parent wasn't listed: only the parent can tell what a missing key means.
+// A failed read is an error to retry, and never says anything about the key.
+func (p *Pool) withParent(ctx context.Context, decision int, keys []string, all []gh.Issue) ([]gh.Issue, error) {
+	missing := slices.ContainsFunc(keys, func(key string) bool {
+		_, found := findDependency(decision, key, all)
+		return !found
+	})
+	if !missing || decision <= 0 || slices.ContainsFunc(all, isIssue(decision)) {
+		return all, nil
+	}
+	parent, err := p.Client.GetIssue(ctx, decision)
+	if err != nil {
+		return nil, fmt.Errorf("read decision #%d: %w", decision, err)
+	}
+	return append(slices.Clip(all), parent), nil
 }
 
 // tryStart takes one ready task as far as it should go this tick, and reports
@@ -190,6 +210,11 @@ func (p *Pool) dependencyCandidates(ctx context.Context) ([]gh.Issue, error) {
 // worth logging and retrying: a task that can't proceed is labelled blocked, and
 // one that is waiting or was claimed by someone else is left alone.
 func (p *Pool) tryStart(ctx context.Context, iss gh.Issue, all []gh.Issue, slot int) (bool, error) {
+	meta, _ := state.ParseMeta(iss.Body) // Readiness rejects a missing block below
+	all, err := p.withParent(ctx, meta.Decision, meta.DependsOn, all)
+	if err != nil {
+		return false, err
+	}
 	ready, reason := Readiness(iss, all)
 	if reason != "" {
 		return false, p.block(ctx, iss.Number, reason)
@@ -197,7 +222,6 @@ func (p *Pool) tryStart(ctx context.Context, iss gh.Issue, all []gh.Issue, slot 
 	if !ready {
 		return false, nil
 	}
-	meta, _ := state.ParseMeta(iss.Body) // Readiness has checked it
 	source, err := readPlanTask(ctx, p.Client, p.Repo, meta)
 	if err != nil {
 		return false, err
@@ -210,6 +234,9 @@ func (p *Pool) tryStart(ctx context.Context, iss gh.Issue, all []gh.Issue, slot 
 	}
 	// Readiness went by the issue's copy of depends_on, which anyone with edit
 	// rights on the issue can change. The plan's is the one with authority.
+	if all, err = p.withParent(ctx, meta.Decision, source.task.DependsOn, all); err != nil {
+		return false, err
+	}
 	ready, reason = dependenciesMet(meta.Decision, source.task.DependsOn, all)
 	if reason != "" {
 		return false, p.block(ctx, iss.Number, reason)
@@ -369,8 +396,9 @@ func requeue(ctx context.Context, c gh.Client, n int) error {
 
 // Recover cleans up after a previous run of this user's runner. It removes stale
 // worktrees from the worker dir, and returns tasks this login left in flight to the
-// pool. status:blocked and status:pr-open are deliberate states and stay, as do
-// other users' claims.
+// pool, including a status:ready one it is assigned to, which means a crash came
+// between winning the claim and labelling it. status:blocked and status:pr-open are
+// deliberate states and stay, as do other users' claims.
 func (p *Pool) Recover(ctx context.Context) error {
 	p.ensureInit()
 	ctx, cancel := context.WithTimeout(ctx, p.tickTimeout)
@@ -395,7 +423,7 @@ func (p *Pool) Recover(ctx context.Context) error {
 
 func (p *Pool) isOrphan(iss gh.Issue) bool {
 	inFlight := slices.ContainsFunc(iss.Labels, func(l string) bool {
-		return l == state.StatusClaimed || l == state.StatusRunning || l == state.StatusTesting
+		return l == state.StatusReady || l == state.StatusClaimed || l == state.StatusRunning || l == state.StatusTesting
 	})
 	return inFlight && slices.ContainsFunc(iss.Assignees, func(a string) bool { return strings.EqualFold(a, p.Login) })
 }
@@ -475,7 +503,9 @@ func (p *Pool) freeSlot(slot int) {
 
 // Readiness reports whether task may start, going by the dependencies its issue
 // lists. A task that must wait gets false and no reason. One that can never start
-// as it stands gets false and a reason naming the problem.
+// as it stands gets false and a reason naming the problem. all should hold the
+// task's parent decision: a dependency with no issue blocks only once that is seen
+// closed, because spawn closes it strictly last. Until then the issue may yet come.
 func Readiness(task gh.Issue, all []gh.Issue) (ready bool, blockedReason string) {
 	m, ok := state.ParseMeta(task.Body)
 	if !ok || m.Decision <= 0 || m.Key == "" {
@@ -491,7 +521,11 @@ func dependenciesMet(decision int, keys []string, all []gh.Issue) (met bool, blo
 	for _, key := range keys {
 		dep, ok := findDependency(decision, key, all)
 		if !ok {
-			return false, fmt.Sprintf("dependency %q has no issue in decision #%d", key, decision)
+			if i := slices.IndexFunc(all, isIssue(decision)); i >= 0 && all[i].State == "closed" {
+				return false, fmt.Sprintf("dependency %q has no issue in decision #%d", key, decision)
+			}
+			met = false
+			continue
 		}
 		switch {
 		case dep.State == "closed" && dep.StateReason == "completed":
@@ -504,6 +538,10 @@ func dependenciesMet(decision int, keys []string, all []gh.Issue) (met bool, blo
 		}
 	}
 	return met, ""
+}
+
+func isIssue(n int) func(gh.Issue) bool {
+	return func(iss gh.Issue) bool { return iss.Number == n }
 }
 
 // findDependency returns the oldest issue spawned from decision with this key, as

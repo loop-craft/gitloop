@@ -228,6 +228,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 type hookClient struct {
 	gh.Client
 	afterReadyList func()
+	afterAllTasks  func()
 	afterCreatePR  func()
 	getIssue       func(n int)
 }
@@ -236,6 +237,9 @@ func (c *hookClient) ListIssues(ctx context.Context, labels []string, st string)
 	out, err := c.Client.ListIssues(ctx, labels, st)
 	if c.afterReadyList != nil && slices.Contains(labels, state.StatusReady) {
 		c.afterReadyList()
+	}
+	if c.afterAllTasks != nil && st == "all" && slices.Equal(labels, []string{state.LabelTask}) {
+		c.afterAllTasks()
 	}
 	return out, err
 }
@@ -353,6 +357,112 @@ func TestTick_SkipsUnmetDeps(t *testing.T) {
 }
 
 // Dependency data must come from the plan: editing the issue body can't skip one.
+func (pf *poolFixture) closeParent() {
+	pf.t.Helper()
+	if err := pf.fake.CloseIssue(context.Background(), decisionNumber, "completed"); err != nil {
+		pf.t.Fatal(err)
+	}
+}
+
+// A dependency with no issue yet may just not be spawned yet: spawn closes the
+// parent strictly last, so only a closed parent makes the key truly missing.
+func TestTick_MissingDepWaitsWhileParentOpen(t *testing.T) {
+	for _, labelled := range []bool{true, false} { // listed with the decisions, or read by number
+		t.Run(fmt.Sprintf("parent labelled %v", labelled), func(t *testing.T) {
+			pf := newPoolFixture(t)
+			if labelled {
+				if err := pf.fake.EditLabels(context.Background(), decisionNumber, []string{state.LabelDecision}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			task := pf.addTask("task", "backend", "later")
+			p := pf.newPool(2, false)
+
+			tickAndWait(t, p)
+			pf.assertStatus(task.Number, state.StatusReady)
+			pf.assertUnclaimed(task.Number)
+			pf.assertExecuted(task, 0)
+			if c := pf.fake.Comments(task.Number); len(c) != 0 {
+				t.Errorf("waiting must not comment: %q", c)
+			}
+
+			pf.closeParent()
+			tickAndWait(t, p)
+			tickAndWait(t, p)
+			pf.assertStatus(task.Number, state.StatusBlocked)
+			pf.assertUnclaimed(task.Number)
+			pf.assertExecuted(task, 0)
+			if c := pf.fake.Comments(task.Number); len(c) != 1 || !strings.Contains(c[0], `"later"`) {
+				t.Errorf("comments %q", c)
+			}
+		})
+	}
+}
+
+// The same rule applies to a dependency only the plan names.
+func TestTick_MissingPlanDepWaitsWhileParentOpen(t *testing.T) {
+	pf := newPoolFixture(t)
+	task := pf.addIssue("task", "backend")
+	pf.plan.SpawnedTasks = []plan.Task{
+		{Key: "task", Domain: "backend", Title: task.Title, AllowedPaths: []string{"db/**"}, DependsOn: []string{"later"}, Merge: plan.MergeReview},
+		{Key: "later", Domain: "backend", Title: "Later", AllowedPaths: []string{"db/**"}, Merge: plan.MergeReview},
+	}
+	pf.publish()
+	p := pf.newPool(2, false)
+	tickAndWait(t, p)
+	pf.assertStatus(task.Number, state.StatusReady)
+	pf.assertUnclaimed(task.Number)
+	pf.closeParent()
+	tickAndWait(t, p)
+	pf.assertStatus(task.Number, state.StatusBlocked)
+	if c := pf.fake.Comments(task.Number); len(c) != 1 || !strings.Contains(c[0], `"later"`) {
+		t.Errorf("comments %q", c)
+	}
+}
+
+func TestTick_ParentReadErrorIsTransient(t *testing.T) {
+	pf := newPoolFixture(t)
+	task := pf.addTask("task", "backend", "later")
+	pf.closeParent() // closed, but this tick has no way to find that out
+	pf.fake.FailOn("GetIssue", 0, errors.New("502 bad gateway"))
+	p := pf.newPool(2, false)
+	err := p.Tick(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Errorf("tick error %v", err)
+	}
+	pf.fake.ClearFailure("GetIssue")
+	pf.assertStatus(task.Number, state.StatusReady)
+	if c := pf.fake.Comments(task.Number); len(c) != 0 {
+		t.Errorf("comments %q", c)
+	}
+	tickAndWait(t, p)
+	pf.assertStatus(task.Number, state.StatusBlocked)
+}
+
+// A closed parent only proves every issue exists if the issues were listed after
+// it was read. Spawn finishing between those reads must not look like a missing key.
+func TestTick_SpawnFinishingMidTickDoesNotBlock(t *testing.T) {
+	pf := newPoolFixture(t)
+	ctx := context.Background()
+	if err := pf.fake.EditLabels(ctx, decisionNumber, []string{state.LabelDecision}, nil); err != nil {
+		t.Fatal(err)
+	}
+	task := pf.addTask("task", "backend", "later")
+	p := pf.newPool(2, false)
+	var once sync.Once
+	p.Client = &hookClient{Client: pf.fake, afterAllTasks: func() {
+		once.Do(func() {
+			pf.addTask("later", "frontend")
+			pf.closeParent()
+		})
+	}}
+	tickAndWait(t, p)
+	pf.assertStatus(task.Number, state.StatusReady)
+	if c := pf.fake.Comments(task.Number); len(c) != 0 {
+		t.Errorf("comments %q", c)
+	}
+}
+
 func TestTick_PlanDependsOnOverridesIssueBody(t *testing.T) {
 	pf := newPoolFixture(t)
 	pf.addTask("dep", "frontend")
@@ -389,6 +499,7 @@ func TestTick_DependencyBlockCommentsOnce(t *testing.T) {
 func TestTick_FailedBlockCommentRetriesWithoutDuplicate(t *testing.T) {
 	pf := newPoolFixture(t)
 	task := pf.addTask("task", "backend", "missing")
+	pf.closeParent()
 	pf.fake.FailOn("Comment", 0, nil)
 	p := pf.newPool(2, false)
 	if err := p.Tick(context.Background()); err == nil {
@@ -469,6 +580,11 @@ func TestTick_PlanReadErrorLeavesTaskReady(t *testing.T) {
 	pf.assertExecuted(task, 1)
 }
 
+// closedParent is the decision the Readiness tests' tasks came from, spawn finished.
+func closedParent() gh.Issue {
+	return issueWith(decisionNumber, "", "closed", "completed", state.LabelDecision)
+}
+
 func issueWith(n int, body, st, reason string, labels ...string) gh.Issue {
 	return gh.Issue{Number: n, Body: body, State: st, StateReason: reason, Labels: labels}
 }
@@ -504,11 +620,19 @@ func TestReadiness(t *testing.T) {
 		{"closed with no reason", taskIssue("a", "b"), []gh.Issue{depTask(2, "b", "closed", "")}, false, `"b" (#2)`},
 		{"dismissed but not yet closed", taskIssue("a", "b"), []gh.Issue{depDecision(2, "b", "open", "", state.StatusDismissed)}, false, `"b" (#2)`},
 		{"same key in another decision", taskIssue("a", "b"), []gh.Issue{
+			closedParent(),
 			issueWith(2, state.RenderBody("", state.Meta{Decision: 7, Key: "b"}), "closed", "completed", state.LabelTask),
 		}, false, `"b"`},
 		{"unlabelled lookalike is no dependency", taskIssue("a", "b"), []gh.Issue{
+			closedParent(),
 			issueWith(2, state.RenderBody("", state.Meta{Decision: decisionNumber, Key: "b"}), "closed", "completed"),
 		}, false, `"b"`},
+		{"missing key waits while the parent is open", taskIssue("a", "b"), []gh.Issue{issueWith(decisionNumber, "", "open", "", state.LabelDecision)}, false, ""},
+		{"missing key waits if the parent can't be seen", taskIssue("a", "b"), nil, false, ""},
+		{"a known problem outranks a key not spawned yet", taskIssue("a", "b", "c"), []gh.Issue{
+			issueWith(decisionNumber, "", "open", "", state.LabelDecision),
+			depTask(3, "c", "closed", "not_planned"),
+		}, false, `"c" (#3)`},
 		{"no metadata", issueWith(1, "plain", "open", "", state.LabelTask), nil, false, "metadata"},
 	}
 	for _, tc := range cases {
@@ -532,7 +656,7 @@ func TestReadiness_DismissedDepBlocks(t *testing.T) {
 }
 
 func TestReadiness_MissingDepKeyBlocks(t *testing.T) {
-	ready, reason := Readiness(taskIssue("a", "ghost"), []gh.Issue{depTask(2, "b", "closed", "completed")})
+	ready, reason := Readiness(taskIssue("a", "ghost"), []gh.Issue{closedParent(), depTask(2, "b", "closed", "completed")})
 	if ready || !strings.Contains(reason, `"ghost"`) {
 		t.Errorf("ready %v, reason %q", ready, reason)
 	}
@@ -609,10 +733,21 @@ func TestRecover_ReleasesOwnOrphans(t *testing.T) {
 		}
 		return iss
 	}
+	// A crash between winning the claim and labelling it leaves the task ready.
+	halfClaimed := func(key, assignee string) gh.Issue {
+		t.Helper()
+		iss := pf.addTask(key, "backend")
+		won, err := state.Claim(ctx, pf.fake, "task", iss.Number, "main", assignee)
+		if err != nil || !won {
+			t.Fatalf("claim: %v %v", won, err)
+		}
+		return iss
+	}
 	orphans := []gh.Issue{
 		claimed("claimed", state.StatusClaimed, "alice"),
 		claimed("running", state.StatusRunning, "Alice"), // GitHub logins ignore case
 		claimed("testing", state.StatusTesting, "alice"),
+		halfClaimed("half", "alice"),
 	}
 	kept := []struct {
 		issue  gh.Issue
@@ -621,6 +756,7 @@ func TestRecover_ReleasesOwnOrphans(t *testing.T) {
 		{claimed("blocked", state.StatusBlocked, "alice"), state.StatusBlocked},
 		{claimed("pr-open", state.StatusPROpen, "alice"), state.StatusPROpen},
 		{claimed("theirs", state.StatusRunning, "bob"), state.StatusRunning},
+		{halfClaimed("their-half", "bob"), state.StatusReady},
 	}
 
 	stale := filepath.Join(pf.primary.Dir, ".gitloop", "workers", "worker-1")
