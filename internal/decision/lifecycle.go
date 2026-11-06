@@ -1,5 +1,5 @@
 // Package decision implements the decision issue lifecycle: new, list, claim,
-// release and dismiss.
+// release, dismiss, deliberation sessions and resolving to a plan PR.
 package decision
 
 import (

@@ -14,7 +14,7 @@ func newRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newDecisionCmd())
+	root.AddCommand(newDecisionCmd(), newPlanCmd())
 	return root
 }
 

@@ -22,7 +22,7 @@ func TestParseRemoteSlug(t *testing.T) {
 
 func TestDecisionCmdTree(t *testing.T) {
 	root := newRootCmd()
-	for _, name := range []string{"new", "list", "claim", "release", "dismiss"} {
+	for _, name := range []string{"new", "list", "claim", "release", "dismiss", "session", "resolve"} {
 		if c, _, err := root.Find([]string{"decision", name}); err != nil || c.Name() != name {
 			t.Errorf("missing decision %s", name)
 		}

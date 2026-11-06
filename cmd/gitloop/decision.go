@@ -107,6 +107,30 @@ func newDecisionCmd() *cobra.Command {
 	})
 	dismissCmd.Flags().StringVar(&reason, "reason", "", "why the decision is dismissed")
 
-	cmd.AddCommand(newCmd, listCmd, claimCmd, releaseCmd, dismissCmd)
+	sessionCmd := withIssue("session <issue>", "Deliberate on a claimed decision in a throwaway worktree", func(cmd *cobra.Command, env *cliEnv, n int) error {
+		git, err := primaryCheckout(cmd.Context())
+		if err != nil {
+			return err
+		}
+		return decision.Session(cmd.Context(), env.client, git, env.user, env.repo, n, env.login, decision.Stdio{
+			In:  cmd.InOrStdin(),
+			Out: cmd.OutOrStdout(),
+			Err: cmd.ErrOrStderr(),
+		})
+	})
+	resolveCmd := withIssue("resolve <issue>", "Open a PR with the decision's plan", func(cmd *cobra.Command, env *cliEnv, n int) error {
+		git, err := primaryCheckout(cmd.Context())
+		if err != nil {
+			return err
+		}
+		pr, err := decision.Resolve(cmd.Context(), env.client, git, env.repo, n, env.login)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Plan PR for decision #%d: #%d\n", n, pr)
+		return nil
+	})
+
+	cmd.AddCommand(newCmd, listCmd, claimCmd, releaseCmd, dismissCmd, sessionCmd, resolveCmd)
 	return cmd
 }

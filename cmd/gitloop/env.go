@@ -11,13 +11,15 @@ import (
 
 	"github.com/IlanEiland1/gitloop/internal/config"
 	"github.com/IlanEiland1/gitloop/internal/gh"
+	"github.com/IlanEiland1/gitloop/internal/gitx"
 )
 
-// cliEnv is what every command needs: a client, the repo config and the
-// acting user's login.
+// cliEnv is what every command needs: a client, the configs and the acting
+// user's login.
 type cliEnv struct {
 	client gh.Client
 	repo   *config.Repo
+	user   *config.User
 	login  string
 }
 
@@ -79,5 +81,14 @@ func loadEnv(ctx context.Context) (*cliEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &cliEnv{client: client, repo: repo, login: user.Identity.GithubHandle}, nil
+	return &cliEnv{client: client, repo: repo, user: user, login: user.Identity.GithubHandle}, nil
+}
+
+// primaryCheckout returns the working tree the command was run in.
+func primaryCheckout(ctx context.Context) (gitx.Repo, error) {
+	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return gitx.Repo{}, fmt.Errorf("find the repository root: %w", err)
+	}
+	return gitx.Repo{Dir: strings.TrimSpace(string(out))}, nil
 }
