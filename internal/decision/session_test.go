@@ -73,6 +73,7 @@ func newGitEnv(t *testing.T) *gitEnv {
 	runGit(t, dir, "fetch", "-q", "origin")
 
 	f, repo, n := fixture(t)
+	f.SetActor("alice") // resolve opens its PRs as alice
 	if err := Claim(ctx, f, repo, n, "alice"); err != nil {
 		t.Fatal(err)
 	}

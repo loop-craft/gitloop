@@ -46,6 +46,10 @@ func Resolve(ctx context.Context, c gh.Client, git gitx.Repo, repo *config.Repo,
 	if err != nil {
 		return 0, err
 	}
+	// Before anything is pushed: a push would land in the other lead's PR.
+	if _, err := ownOpenPlanPR(ctx, c, branch, login); err != nil {
+		return 0, err
+	}
 	if err := git.Fetch(ctx, "origin"); err != nil {
 		return 0, err
 	}
@@ -67,7 +71,7 @@ func Resolve(ctx context.Context, c gh.Client, git gitx.Repo, repo *config.Repo,
 		}
 	}
 
-	number, err := planPR(ctx, c, repo, branch, n)
+	number, err := planPR(ctx, c, repo, branch, n, login)
 	if err != nil {
 		return 0, err
 	}
@@ -85,11 +89,25 @@ func Resolve(ctx context.Context, c gh.Client, git gitx.Repo, repo *config.Repo,
 	return number, nil
 }
 
-// planPR returns the open PR from the plan branch, creating it if there is none.
-func planPR(ctx context.Context, c gh.Client, repo *config.Repo, branch string, n int) (int, error) {
+// ownOpenPlanPR returns the open PR from the plan branch, or nil if there is none.
+// A PR by someone else is an error: Authority holds a plan PR's recorded author to
+// the decision's assignees, so after a release and a new claim it can never pass.
+func ownOpenPlanPR(ctx context.Context, c gh.Client, branch, login string) (*gh.PR, error) {
 	pr, err := c.FindPRByHead(ctx, branch)
 	if err != nil {
-		return 0, fmt.Errorf("find plan PR: %w", err)
+		return nil, fmt.Errorf("find plan PR: %w", err)
+	}
+	if pr != nil && !strings.EqualFold(pr.Author, login) {
+		return nil, fmt.Errorf("PR #%d from %s was opened by %q, not %q, so it can't pass the audit for you: close it, then resolve again", pr.Number, branch, pr.Author, login)
+	}
+	return pr, nil
+}
+
+// planPR returns the open PR from the plan branch, creating it if there is none.
+func planPR(ctx context.Context, c gh.Client, repo *config.Repo, branch string, n int, login string) (int, error) {
+	pr, err := ownOpenPlanPR(ctx, c, branch, login)
+	if err != nil {
+		return 0, err
 	}
 	if pr != nil {
 		return pr.Number, nil

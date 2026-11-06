@@ -299,6 +299,73 @@ func TestResolve_RerunReusesExistingPR(t *testing.T) {
 	e.assertLocalPlanGone(t)
 }
 
+func TestResolve_RefusesAnotherAuthorsOpenPR(t *testing.T) {
+	// alice opened the PR, released, and bob claimed: bob's push would land in a PR
+	// whose recorded author is no longer an assignee.
+	setup := func(t *testing.T) (*gitEnv, int, string) {
+		e := newGitEnv(t)
+		e.writePlan(t, validPlanYAML(e.n, "backend"))
+		first, err := e.resolve()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ReleaseDecision(ctx, e.f, e.n, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if err := Claim(ctx, e.f, e.repo, e.n, "bob"); err != nil {
+			t.Fatal(err)
+		}
+		return e, first, runGit(t, e.origin, "rev-parse", "refs/heads/"+e.planBranch())
+	}
+	resolveAsBob := func(e *gitEnv) error {
+		_, err := Resolve(ctx, e.f, e.primary, e.repo, e.n, "bob", io.Discard)
+		return err
+	}
+	check := func(t *testing.T, e *gitEnv, err error, pr int, tip, content string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("want an error")
+		}
+		for _, want := range []string{fmt.Sprintf("#%d", pr), `"alice"`, "close it"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%q does not say %q", err, want)
+			}
+		}
+		if got := runGit(t, e.origin, "rev-parse", "refs/heads/"+e.planBranch()); got != tip {
+			t.Errorf("branch moved from %s to %s", tip, got)
+		}
+		e.assertLocalPlanHolds(t, content)
+	}
+
+	t.Run("changed plan is not pushed", func(t *testing.T) {
+		e, pr, tip := setup(t)
+		changed := strings.Replace(validPlanYAML(e.n, "backend"), "Use Postgres.", "Use SQLite.", 1)
+		if changed == validPlanYAML(e.n, "backend") {
+			t.Fatal("the plan did not change")
+		}
+		e.writePlan(t, changed)
+		check(t, e, resolveAsBob(e), pr, tip, changed)
+	})
+	t.Run("same plan is refused too", func(t *testing.T) {
+		e, pr, tip := setup(t)
+		e.writePlan(t, validPlanYAML(e.n, "backend"))
+		check(t, e, resolveAsBob(e), pr, tip, validPlanYAML(e.n, "backend"))
+	})
+	t.Run("author differing only in case is yours", func(t *testing.T) {
+		e := newGitEnv(t)
+		e.f.SetActor("ALICE")
+		e.writePlan(t, validPlanYAML(e.n, "backend"))
+		first, err := e.resolve()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.writePlan(t, validPlanYAML(e.n, "backend"))
+		if second, err := e.resolve(); err != nil || second != first {
+			t.Fatalf("got #%d, %v, want #%d", second, err, first)
+		}
+	})
+}
+
 func TestResolve_RemovesLocalCopyAndSaysSo(t *testing.T) {
 	e := newGitEnv(t)
 	e.writePlan(t, validPlanYAML(e.n, "backend"))
