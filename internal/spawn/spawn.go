@@ -51,6 +51,15 @@ func Run(ctx context.Context, c gh.Client, repo *config.Repo, p *plan.Plan, base
 	if err != nil {
 		return res, fmt.Errorf("read decision #%d: %w", p.DecisionID, err)
 	}
+	// Only a live (or already resolved) decision may be resolved by a plan.
+	switch {
+	case !slices.Contains(parent.Labels, state.LabelDecision):
+		err := fmt.Errorf("#%d is not a decision (no %s label)", p.DecisionID, state.LabelDecision)
+		return res, reject(ctx, c, p.DecisionID, "Plan rejected, no issues created: "+err.Error(), err)
+	case slices.Contains(parent.Labels, state.StatusDismissed) || (parent.State == "closed" && parent.StateReason == "not_planned"):
+		err := fmt.Errorf("decision #%d was dismissed", p.DecisionID)
+		return res, reject(ctx, c, p.DecisionID, "Plan rejected, no issues created: this decision was dismissed.", err)
+	}
 
 	if err := c.EnsureLabels(ctx, labelsFor(p)); err != nil {
 		return res, fmt.Errorf("ensure labels: %w", err)

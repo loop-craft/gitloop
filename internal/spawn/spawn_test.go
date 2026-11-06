@@ -323,3 +323,43 @@ func TestRunFile_Spawns(t *testing.T) {
 		t.Fatalf("%+v, %v", res, err)
 	}
 }
+
+func TestRun_RefusesDismissedOrNonDecisionParent(t *testing.T) {
+	cases := map[string]func(*testing.T, *gh.Fake){
+		"dismissed label": func(t *testing.T, f *gh.Fake) {
+			if err := f.EditLabels(ctx, specID, []string{state.StatusDismissed}, []string{state.StatusInProgress}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"closed not_planned": func(t *testing.T, f *gh.Fake) {
+			if err := f.CloseIssue(ctx, specID, "not_planned"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"not a decision": func(t *testing.T, f *gh.Fake) {
+			if err := f.EditLabels(ctx, specID, nil, []string{state.LabelDecision}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, repo, p := fixture(t)
+			setup(t, f)
+			before, _ := f.GetIssue(ctx, specID)
+			if _, err := Run(ctx, f, repo, p, "main"); err == nil {
+				t.Fatal("want error")
+			}
+			if len(issues(t, f, state.LabelTask)) != 0 || len(f.RepoLabels()) != 0 {
+				t.Fatal("created work")
+			}
+			after, _ := f.GetIssue(ctx, specID)
+			if strings.Join(after.Labels, ",") != strings.Join(before.Labels, ",") || after.State != before.State {
+				t.Fatalf("parent changed: %+v -> %+v", before, after)
+			}
+			if len(f.Comments(specID)) != 1 {
+				t.Fatalf("comments %q", f.Comments(specID))
+			}
+		})
+	}
+}
