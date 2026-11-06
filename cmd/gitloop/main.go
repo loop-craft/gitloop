@@ -8,12 +8,14 @@ import (
 )
 
 func newRootCmd() *cobra.Command {
-	return &cobra.Command{
+	root := &cobra.Command{
 		Use:           "gitloop",
 		Short:         "GitHub-native decision and task loop",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.AddCommand(newDecisionCmd())
+	return root
 }
 
 func main() {
