@@ -102,7 +102,8 @@ func (r Repo) WorktreeRemove(ctx context.Context, path string) error {
 // StatusClean reports whether the tree has no staged, unstaged or untracked
 // changes.
 func (r Repo) StatusClean(ctx context.Context) (bool, error) {
-	out, err := r.Run(ctx, "status", "--porcelain")
+	// Explicit, because status.showUntrackedFiles=no would hide untracked files.
+	out, err := r.Run(ctx, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return false, err
 	}
@@ -136,7 +137,9 @@ func (r Repo) Rebase(ctx context.Context, onto string) (conflict bool, err error
 	if !clean {
 		return false, fmt.Errorf("rebase onto %s: worktree %s has uncommitted changes", onto, r.Dir)
 	}
-	_, rebaseErr := r.Run(ctx, "rebase", onto)
+	// Fix the backend: under the user's rebase.backend=apply a conflict would
+	// leave rebase-apply instead of the rebase-merge state checked below.
+	_, rebaseErr := r.Run(ctx, "-c", "rebase.backend=merge", "rebase", onto)
 	if rebaseErr == nil {
 		return false, nil
 	}
@@ -222,6 +225,22 @@ func (r Repo) PushBranch(ctx context.Context, branch string) error {
 	}
 	_, err = r.Run(ctx, "push", "--force-with-lease="+ref+":"+expect, originRemote, ref+":"+ref)
 	return err
+}
+
+// BranchHolder returns the path of a worktree other than except that has branch
+// checked out, or "" if there is none.
+func (r Repo) BranchHolder(ctx context.Context, branch, except string) (string, error) {
+	entries, err := r.worktrees(ctx)
+	if err != nil {
+		return "", err
+	}
+	skip := canonical(r.abs(except))
+	for _, w := range entries {
+		if w.branch == "refs/heads/"+branch && canonical(w.path) != skip {
+			return w.path, nil
+		}
+	}
+	return "", nil
 }
 
 type worktreeEntry struct {

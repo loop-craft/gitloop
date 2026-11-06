@@ -311,15 +311,253 @@ func TestSession_CommandFailureStillCopiesValidLookingPlan(t *testing.T) {
 	e.assertWorktreeGone(t)
 }
 
-func TestSession_CommandFailureDropsUnparseablePlan(t *testing.T) {
+func TestSession_CommandFailureSavesUnparseablePlanAside(t *testing.T) {
 	e := newGitEnv(t)
+	e.writeEarlierPlan(t)
 	script := fmt.Sprintf("echo 'version: [unterminated' > .gitloop/plans/decision-%d.yml\nexit 3", e.n)
 	_, _, err := e.session(t, stub(t, script))
 	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
 		t.Fatalf("want the command's failure, got %v", err)
 	}
-	if _, serr := os.Stat(e.primaryPlan()); !os.IsNotExist(serr) {
-		t.Errorf("unparseable plan from a failed session was copied: %v", serr)
+	failed := plan.Path(e.n) + ".failed"
+	if !strings.Contains(err.Error(), failed) {
+		t.Errorf("error does not name %s: %v", failed, err)
+	}
+	got, rerr := os.ReadFile(filepath.Join(e.primary.Dir, failed))
+	if rerr != nil {
+		t.Fatalf("draft was lost: %v", rerr)
+	}
+	if string(got) != "version: [unterminated\n" {
+		t.Errorf("saved draft: %q", got)
+	}
+	if got, _ := os.ReadFile(e.primaryPlan()); string(got) != earlierPlan {
+		t.Errorf("earlier plan was overwritten: %q", got)
+	}
+	e.assertWorktreeGone(t)
+}
+
+const earlierPlan = "earlier good plan\n"
+
+func (e *gitEnv) writeEarlierPlan(t *testing.T) {
+	t.Helper()
+	writeFile(t, e.primary.Dir, plan.Path(e.n), earlierPlan)
+}
+
+func TestSession_FailedDraftDoesNotFollowSymlinkInPrimary(t *testing.T) {
+	e := newGitEnv(t)
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("untouched\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failed := e.primaryPlan() + ".failed"
+	if err := os.MkdirAll(filepath.Dir(failed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, failed); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("echo 'version: [unterminated' > .gitloop/plans/decision-%d.yml\nexit 3", e.n)
+	if _, _, err := e.session(t, stub(t, script)); err == nil {
+		t.Fatal("want the command's failure")
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "untouched\n" {
+		t.Errorf("write followed the symlink: %q", got)
+	}
+	if fi, err := os.Lstat(failed); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("draft should be a regular file: %v, %v", fi, err)
+	}
+}
+
+func TestSession_CommandFailureNeverSavesSymlinkedPlan(t *testing.T) {
+	e := newGitEnv(t)
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("hunter2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("ln -s %s .gitloop/plans/decision-%d.yml\nexit 3", secret, e.n)
+	_, _, err := e.session(t, stub(t, script))
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), plan.Path(e.n)) {
+		t.Fatalf("want the failure and the rejection, got %v", err)
+	}
+	for _, p := range []string{e.primaryPlan(), e.primaryPlan() + ".failed"} {
+		if _, serr := os.Lstat(p); !os.IsNotExist(serr) {
+			t.Errorf("%s should not exist: %v", p, serr)
+		}
+	}
+}
+
+// discardedSection returns the indented lines under the "Discarded:" warning.
+func discardedSection(stderr string) string {
+	_, rest, ok := strings.Cut(stderr, "Discarded:\n")
+	if !ok {
+		return ""
+	}
+	var lines []string
+	for line := range strings.Lines(rest) {
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "")
+}
+
+func TestSession_RestoresBaseBranchAgentCommittedTo(t *testing.T) {
+	e := newGitEnv(t)
+	// A local-only commit on main must neither be lost nor reported as discarded.
+	writeFile(t, e.primary.Dir, "local.txt", "unpushed\n")
+	runGit(t, e.primary.Dir, "add", "-A")
+	runGit(t, e.primary.Dir, "commit", "-q", "-m", "developer unpushed work")
+	mainBefore := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/main")
+	runGit(t, e.primary.Dir, "checkout", "-q", "-b", "feature")
+
+	cfg := stub(t, `
+git checkout -q main
+echo "agent edit" >> README.md
+git add README.md
+git commit -q -m "agent commit on main"
+`+writePlanScript(e.n))
+	_, stderr, err := e.session(t, cfg)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if got := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/main"); got != mainBefore {
+		t.Errorf("local main at %s, want restored to %s", got, mainBefore)
+	}
+	if !strings.Contains(stderr, "restored refs/heads/main") {
+		t.Errorf("should say main was restored:\n%s", stderr)
+	}
+	discarded := discardedSection(stderr)
+	if !strings.Contains(discarded, "agent commit on main") || !strings.Contains(discarded, "  README.md\n") {
+		t.Errorf("the restored-away commit is really discarded and should be listed:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "developer unpushed work") {
+		t.Errorf("a pre-existing commit was reported as discarded:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "NOT discarded") {
+		t.Errorf("nothing was left behind:\n%s", stderr)
+	}
+	if status := runGit(t, e.primary.Dir, "status", "--porcelain", "-uall"); status != "?? "+plan.Path(e.n) {
+		t.Errorf("primary status %q", status)
+	}
+	if got := runGit(t, e.primary.Dir, "symbolic-ref", "HEAD"); got != "refs/heads/feature" {
+		t.Errorf("primary on %s", got)
+	}
+	e.assertWorktreeGone(t)
+}
+
+func TestSession_RestoresBaseMovedWithoutCheckout(t *testing.T) {
+	e := newGitEnv(t)
+	mainBefore := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/main")
+	runGit(t, e.primary.Dir, "checkout", "-q", "-b", "feature")
+	cfg := stub(t, `
+echo x >> README.md
+git add README.md
+git commit -q -m "pointed main at this"
+git update-ref refs/heads/main HEAD
+git checkout -q --detach HEAD~1
+`+writePlanScript(e.n))
+	_, stderr, err := e.session(t, cfg)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if got := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/main"); got != mainBefore {
+		t.Errorf("local main at %s, want %s", got, mainBefore)
+	}
+	if !strings.Contains(discardedSection(stderr), "pointed main at this") {
+		t.Errorf("commit only reachable from the restored ref should be listed:\n%s", stderr)
+	}
+}
+
+func TestSession_BaseCheckedOutInPrimaryIsLeftAlone(t *testing.T) {
+	e := newGitEnv(t)
+	// The primary is on main, so a moved main may be the developer's own commit
+	// from another terminal, and resetting it would make their files look staged.
+	cfg := stub(t, `
+echo x >> README.md
+git add README.md
+git commit -q -m "landed on main"
+git update-ref refs/heads/main HEAD
+`+writePlanScript(e.n))
+	_, stderr, err := e.session(t, cfg)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if got := runGit(t, e.primary.Dir, "log", "-1", "--format=%s", "refs/heads/main"); got != "landed on main" {
+		t.Errorf("main was changed: tip %q", got)
+	}
+	if !strings.Contains(stderr, "refs/heads/main") || !strings.Contains(stderr, "NOT discarded") {
+		t.Errorf("should name main as left alone:\n%s", stderr)
+	}
+	if strings.Contains(discardedSection(stderr), "landed on main") {
+		t.Errorf("commit on a surviving ref listed as discarded:\n%s", stderr)
+	}
+}
+
+func TestSession_OtherRefsAreNamedAndLeftAlone(t *testing.T) {
+	e := newGitEnv(t)
+	runGit(t, e.primary.Dir, "branch", "existing")
+	runGit(t, e.primary.Dir, "tag", "doomed")
+	cfg := stub(t, `
+git checkout -q -b agent-branch
+echo kept >> kept-file.txt
+git add kept-file.txt
+git commit -q -m "kept on agent branch"
+git tag agent-tag
+git branch -f existing HEAD
+git tag -d doomed
+echo y >> uncommitted.txt
+`+writePlanScript(e.n))
+	_, stderr, err := e.session(t, cfg)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	sha := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/agent-branch")
+	if got := runGit(t, e.primary.Dir, "log", "-1", "--format=%s", sha); got != "kept on agent branch" {
+		t.Errorf("agent branch tip %q", got)
+	}
+	if got := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/existing"); got != sha {
+		t.Errorf("existing was changed to %s", got)
+	}
+	if got := runGit(t, e.primary.Dir, "rev-parse", "refs/tags/agent-tag"); got != sha {
+		t.Errorf("agent-tag at %s", got)
+	}
+	if !strings.Contains(stderr, "NOT discarded") {
+		t.Errorf("no not-discarded warning:\n%s", stderr)
+	}
+	for _, ref := range []string{"refs/heads/agent-branch", "refs/heads/existing", "refs/tags/agent-tag", "refs/tags/doomed"} {
+		if !strings.Contains(stderr, ref) {
+			t.Errorf("warning does not name %s:\n%s", ref, stderr)
+		}
+	}
+	discarded := discardedSection(stderr)
+	for _, kept := range []string{"kept on agent branch", "kept-file.txt"} {
+		if strings.Contains(discarded, kept) {
+			t.Errorf("%q survives on a ref but is listed as discarded:\n%s", kept, stderr)
+		}
+	}
+	if !strings.Contains(discarded, "  uncommitted.txt\n") {
+		t.Errorf("uncommitted work is discarded and should be listed:\n%s", stderr)
+	}
+	e.assertWorktreeGone(t)
+}
+
+func TestSession_RefsCheckedEvenWhenWorktreeIsBroken(t *testing.T) {
+	e := newGitEnv(t)
+	mainBefore := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/main")
+	runGit(t, e.primary.Dir, "checkout", "-q", "-b", "feature")
+	cfg := stub(t, `
+git checkout -q main
+echo x >> README.md
+git add README.md
+git commit -q -m "on main"
+`+writePlanScript(e.n)+"rm .git")
+	_, stderr, err := e.session(t, cfg)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	if got := runGit(t, e.primary.Dir, "rev-parse", "refs/heads/main"); got != mainBefore {
+		t.Errorf("local main at %s, want %s", got, mainBefore)
 	}
 	e.assertWorktreeGone(t)
 }

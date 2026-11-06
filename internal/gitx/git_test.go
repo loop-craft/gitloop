@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -392,6 +393,17 @@ func TestStatusClean(t *testing.T) {
 	}
 }
 
+func TestStatusClean_SeesUntrackedWhateverTheConfig(t *testing.T) {
+	r, _ := fixture(t)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "status.showUntrackedFiles")
+	t.Setenv("GIT_CONFIG_VALUE_0", "no")
+	write(t, r.Dir, "untracked.txt", "x\n")
+	if clean, err := r.StatusClean(ctx); err != nil || clean {
+		t.Fatalf("untracked file hidden by config: clean=%v, %v", clean, err)
+	}
+}
+
 func TestCommitAll(t *testing.T) {
 	r, _ := fixture(t)
 	head := git(t, r.Dir, "rev-parse", "HEAD")
@@ -469,6 +481,33 @@ func TestRebase_ConflictAbortsCleanly(t *testing.T) {
 	}
 	if p := git(t, r.Dir, "rev-parse", "--git-path", "rebase-merge"); exists(filepath.Join(r.Dir, p)) {
 		t.Error("rebase still in progress")
+	}
+}
+
+func TestRebase_ConflictUnderApplyBackendConfig(t *testing.T) {
+	r, origin := fixture(t)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "rebase.backend")
+	t.Setenv("GIT_CONFIG_VALUE_0", "apply")
+	git(t, r.Dir, "checkout", "-q", "-b", "work")
+	head := commit(t, r.Dir, "README.md", "ours\n", "on work")
+	pushUpstreamCommit(t, origin, "README.md", "theirs\n")
+	git(t, r.Dir, "fetch", "-q", "origin")
+
+	conflict, err := r.Rebase(ctx, "origin/main")
+	if err != nil || !conflict {
+		t.Fatalf("want conflict=true, nil; got %v, %v", conflict, err)
+	}
+	if got := git(t, r.Dir, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD %s, want %s", got, head)
+	}
+	if clean, err := r.StatusClean(ctx); err != nil || !clean {
+		t.Errorf("worktree not clean: %v, %v", clean, err)
+	}
+	for _, dir := range []string{"rebase-apply", "rebase-merge"} {
+		if p := git(t, r.Dir, "rev-parse", "--git-path", dir); exists(filepath.Join(r.Dir, p)) {
+			t.Errorf("rebase still in progress: %s exists", dir)
+		}
 	}
 }
 
@@ -698,6 +737,77 @@ func TestPushBranch_RetryFromRecreatedBranchUpdatesRemote(t *testing.T) {
 	}
 	if got := git(t, origin, "rev-parse", "refs/heads/work~1"); got != git(t, origin, "rev-parse", "refs/heads/main") {
 		t.Errorf("attempt 1 survives in origin history: parent %s", got)
+	}
+}
+
+// moveRefAtPush puts a git wrapper on PATH that moves ref on origin just before
+// running any `git push`, which lands between PushBranch reading the lease and
+// the push reading the remote's refs. A pre-push hook can't test the lease: it
+// runs after that read, so git rejects the stale update even under plain --force.
+func moveRefAtPush(t *testing.T, origin, ref, sha string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = push ]; then %s -C %s update-ref %s %s || exit 99; fi\nexec %s \"$@\"\n",
+		real, origin, ref, sha, real)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestPushBranch_LeaseRejectsRemoteMovedSinceRead(t *testing.T) {
+	for name, pushedBefore := range map[string]bool{"existing branch": true, "new branch": false} {
+		t.Run(name, func(t *testing.T) {
+			r, origin := fixture(t)
+			intruder := pushUpstreamCommit(t, origin, "intruder.txt", "i\n")
+			onBranchFromMain(t, r)
+			commit(t, r.Dir, "a.txt", "1\n", "attempt 1")
+			if pushedBefore {
+				if err := r.PushBranch(ctx, "work"); err != nil {
+					t.Fatal(err)
+				}
+				commit(t, r.Dir, "a.txt", "2\n", "attempt 2")
+			}
+
+			moveRefAtPush(t, origin, "refs/heads/work", intruder)
+			err := r.PushBranch(ctx, "work")
+			if err == nil {
+				t.Fatal("push must be rejected: the remote moved after the lease was read")
+			}
+			if !strings.Contains(err.Error(), "stale info") {
+				t.Errorf("want a lease rejection, got %v", err)
+			}
+			if got := git(t, origin, "rev-parse", "refs/heads/work"); got != intruder {
+				t.Errorf("origin work %s, want the other writer's %s", got, intruder)
+			}
+		})
+	}
+}
+
+func TestBranchHolder(t *testing.T) {
+	r, _ := fixture(t)
+	parent := t.TempDir()
+	linked := filepath.Join(parent, "linked")
+	if err := r.WorktreeAdd(ctx, linked, "work", "main"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ branch, except, want string }{
+		{"main", linked, r.Dir},
+		{"work", r.Dir, linked},
+		{"work", linked, ""},
+		{"absent", linked, ""},
+	} {
+		got, err := r.BranchHolder(ctx, tc.branch, tc.except)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("BranchHolder(%s, except %s) = %q, want %q", tc.branch, tc.except, got, tc.want)
+		}
 	}
 }
 

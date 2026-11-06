@@ -62,6 +62,8 @@ func claimedDecision(ctx context.Context, c gh.Client, n int, login string) (gh.
 // worktree detached at origin/<base>. Afterwards only the decision's plan file
 // is copied to the primary checkout. Every other change and commit is discarded
 // with a printed warning, and the worktree is removed however the session ends.
+// The worktree shares the primary's refs, so a moved local base branch is put
+// back, and any other changed ref is named in a warning and left alone.
 func Session(ctx context.Context, c gh.Client, git gitx.Repo, cfg *config.User, repo *config.Repo, n int, login string, stdio Stdio) (err error) {
 	iss, domain, err := claimedDecision(ctx, c, n, login)
 	if err != nil {
@@ -95,14 +97,18 @@ func Session(ctx context.Context, c gh.Client, git gitx.Repo, cfg *config.User, 
 	if err := writeSessionFile(worktree.Dir, iss, domain, n); err != nil {
 		return err
 	}
+	refsBefore, err := snapshotRefs(ctx, git)
+	if err != nil {
+		return err
+	}
 
 	cmdErr := runSessionCommand(ctx, worktree.Dir, command, stdio)
 	if cmdErr != nil {
 		cmdErr = fmt.Errorf("session command failed: %w", cmdErr)
 	}
 	planErr := keepPlan(git.Dir, worktree.Dir, n, cmdErr != nil, stdio.Out)
-	warnDiscarded(ctx, worktree, strings.TrimSpace(start), n, stdio.Err)
-	return errors.Join(cmdErr, planErr)
+	refErr := settleSession(ctx, git, worktree, repo.BaseBranch, strings.TrimSpace(start), refsBefore, n, stdio.Err)
+	return errors.Join(cmdErr, planErr, refErr)
 }
 
 // cleanupContext is for work that must still run after ctx is cancelled. Create
@@ -132,7 +138,8 @@ func runSessionCommand(ctx context.Context, dir, command string, stdio Stdio) er
 }
 
 // keepPlan copies the plan from the session worktree to the primary checkout.
-// After a failed command, a plan that doesn't even parse isn't worth keeping.
+// After a failed command, a plan that doesn't parse may be an unfinished draft:
+// it is saved beside the plan path, so it survives without replacing a good plan.
 func keepPlan(primary, worktree string, n int, cmdFailed bool, out io.Writer) error {
 	target := plan.Path(n)
 	data, err := readPlanFile(worktree, target)
@@ -146,8 +153,12 @@ func keepPlan(primary, worktree string, n int, cmdFailed bool, out io.Writer) er
 		return fmt.Errorf("plan not copied: %w", err)
 	}
 	if cmdFailed {
-		if _, err := plan.Parse(data); err != nil {
-			return fmt.Errorf("plan from the failed session not copied: %s: %w", target, err)
+		if _, parseErr := plan.Parse(data); parseErr != nil {
+			failed := target + ".failed"
+			if err := writeFileInRoot(primary, failed, data); err != nil {
+				return fmt.Errorf("save unparseable plan from the failed session to %s: %w", failed, errors.Join(err, parseErr))
+			}
+			return fmt.Errorf("plan from the failed session does not parse, saved it to %s: %w", failed, parseErr)
 		}
 	}
 	if err := writeFileInRoot(primary, target, data); err != nil {
@@ -287,38 +298,149 @@ spawned_tasks:
 `, n, domain)
 }
 
-// warnDiscarded names the commits and changes a session made that are about to
-// be thrown away, other than the plan and the session brief.
-func warnDiscarded(ctx context.Context, worktree gitx.Repo, start string, n int, w io.Writer) {
-	ctx, cancel := cleanupContext(ctx)
-	defer cancel()
-	commits, paths, err := listDiscarded(ctx, worktree, start, n)
-	if err != nil {
-		fmt.Fprintf(w, "warning: decision #%d: could not list what the session changed, all of it is discarded: %v\n", n, err)
-		return
-	}
-	if len(commits) == 0 && len(paths) == 0 {
-		return
-	}
-	fmt.Fprintf(w, "warning: decision #%d: only %s is kept from a session. Discarded:\n", n, plan.Path(n))
-	for _, c := range commits {
-		fmt.Fprintf(w, "  commit %s\n", c)
-	}
-	for _, p := range paths {
-		fmt.Fprintf(w, "  %s\n", p)
-	}
+// refChange is a ref that differs from its pre-session value. An empty old means
+// it was created, and an empty new means it was deleted.
+type refChange struct {
+	ref, old, new string
+	note          string
 }
 
-func listDiscarded(ctx context.Context, worktree gitx.Repo, start string, n int) (commits, paths []string, err error) {
-	log, err := worktree.Run(ctx, "log", "--format=%h %s", start+"..HEAD")
+func (c refChange) String() string {
+	var what string
+	switch {
+	case c.old == "":
+		what = "created at " + c.new
+	case c.new == "":
+		what = "deleted, was " + c.old
+	default:
+		what = "moved from " + c.old + " to " + c.new
+	}
+	return c.ref + ": " + what + c.note
+}
+
+func snapshotRefs(ctx context.Context, git gitx.Repo) (map[string]string, error) {
+	out, err := git.Run(ctx, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags")
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	for line := range strings.Lines(out) {
+		if name, sha, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			refs[name] = sha
+		}
+	}
+	return refs, nil
+}
+
+func diffRefs(before, after map[string]string) []refChange {
+	var changes []refChange
+	for ref, sha := range before {
+		if after[ref] != sha {
+			changes = append(changes, refChange{ref: ref, old: sha, new: after[ref]})
+		}
+	}
+	for ref, sha := range after {
+		if _, ok := before[ref]; !ok {
+			changes = append(changes, refChange{ref: ref, new: sha})
+		}
+	}
+	slices.SortFunc(changes, func(a, b refChange) int { return strings.Compare(a.ref, b.ref) })
+	return changes
+}
+
+// settleSession deals with what the session did to the shared refs and reports
+// what is lost. A moved local base branch is restored with a compare-and-swap,
+// unless another worktree has it checked out: there the move may be the
+// developer's own, and resetting it would make their files look staged. Every
+// other changed ref is left alone, since `gitloop start` may be creating worker
+// branches right now. The discarded list is computed first, because restoring
+// the base branch moves a session HEAD that is on it.
+func settleSession(ctx context.Context, git, worktree gitx.Repo, base, start string, before map[string]string, n int, w io.Writer) error {
+	ctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	after, err := snapshotRefs(ctx, git)
+	if err != nil {
+		return err
+	}
+	var restore *refChange
+	var kept []refChange
+	for _, c := range diffRefs(before, after) {
+		if c.ref == "refs/heads/"+base && c.old != "" {
+			holder, err := git.BranchHolder(ctx, base, worktree.Dir)
+			if err != nil {
+				return err
+			}
+			if holder == "" {
+				restore = &c
+				continue
+			}
+			c.note = " (checked out in " + holder + ", so not restored)"
+		}
+		kept = append(kept, c)
+	}
+
+	commits, paths, listErr := listDiscarded(ctx, worktree, discardedRevs(start, before, restore, kept), n)
+
+	var restoreErr error
+	if restore != nil {
+		// An empty expected value makes this require that the ref doesn't exist.
+		if _, err := git.Run(ctx, "update-ref", restore.ref, restore.old, restore.new); err != nil {
+			restoreErr = fmt.Errorf("restore %s: %w", restore.ref, err)
+		}
+	}
+
+	if listErr != nil {
+		fmt.Fprintf(w, "warning: decision #%d: could not list what the session changed; its uncommitted changes and unreferenced commits are discarded: %v\n", n, listErr)
+	} else if len(commits) > 0 || len(paths) > 0 {
+		fmt.Fprintf(w, "warning: decision #%d: only %s is kept from a session. Discarded:\n", n, plan.Path(n))
+		for _, c := range commits {
+			fmt.Fprintf(w, "  commit %s\n", c)
+		}
+		for _, p := range paths {
+			fmt.Fprintf(w, "  %s\n", p)
+		}
+	}
+	if restore != nil && restoreErr == nil {
+		fmt.Fprintf(w, "warning: decision #%d: the session changed the local base branch; restored %s to %s (%s)\n", n, restore.ref, restore.old, *restore)
+	}
+	if len(kept) > 0 {
+		fmt.Fprintf(w, "warning: decision #%d: these refs changed during the session and were left as they are. They were NOT discarded, and may be the agent's or another gitloop process's:\n", n)
+		for _, c := range kept {
+			fmt.Fprintf(w, "  %s\n", c)
+		}
+	}
+	return restoreErr
+}
+
+// discardedRevs selects the commits that are lost with the session: those at its
+// HEAD or on a restored base branch, excluding anything already there before it
+// or still reachable from a ref left in place.
+func discardedRevs(start string, before map[string]string, restore *refChange, kept []refChange) []string {
+	revs := []string{"HEAD"}
+	if restore != nil && restore.new != "" {
+		revs = append(revs, restore.new)
+	}
+	revs = append(revs, "--not", start)
+	for _, sha := range before {
+		revs = append(revs, sha)
+	}
+	for _, c := range kept {
+		if c.new != "" {
+			revs = append(revs, c.new)
+		}
+	}
+	return revs
+}
+
+func listDiscarded(ctx context.Context, worktree gitx.Repo, revs []string, n int) (commits, paths []string, err error) {
+	log, err := worktree.Run(ctx, slices.Concat([]string{"log", "--format=%h %s"}, revs, []string{"--"})...)
 	if err != nil {
 		return nil, nil, err
 	}
-	commits = strings.Split(strings.TrimSpace(log), "\n")
-	if commits[0] == "" {
-		commits = nil
+	for line := range strings.Lines(log) {
+		commits = append(commits, strings.TrimSpace(line))
 	}
-	committed, err := worktree.DiffNames(ctx, start)
+	committed, err := worktree.Run(ctx, slices.Concat([]string{"log", "--format=", "--name-only", "--no-renames", "-z"}, revs, []string{"--"})...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -333,9 +455,8 @@ func listDiscarded(ctx context.Context, worktree gitx.Repo, start string, n int)
 			paths = append(paths, p)
 		}
 	}
-	for _, f := range committed {
-		add(f.PreviousPath)
-		add(f.Path)
+	for p := range strings.SplitSeq(committed, "\x00") {
+		add(p)
 	}
 	// Each record is "XY path". A rename or copy is followed by a bare field
 	// holding its source path.
