@@ -30,7 +30,7 @@ gitloop init --version v1.2.3
 
 Then:
 
-1. In `.gitloop/config.yml`, give each domain `users: [...]` or `team: org/slug`. Team domains need a `GITLOOP_ORG_TOKEN` repository secret, because the default token can't read team membership.
+1. In `.gitloop/config.yml`, give each domain `users: [...]` or `team: org/slug`. Team domains need a `GITLOOP_ORG_TOKEN` repository secret, because the default token can't read team membership. Run `gitloop init` again with the same `--version` after adding domains, so that their labels exist.
 2. Commit and merge the generated files.
 3. Make `gitloop/audit` a required status check on the base branch.
 4. Run `gitloop doctor`. It exits non-zero only on errors.
@@ -122,13 +122,17 @@ Other corrections to the spec: `claude --prompt-file` doesn't exist, so use the 
 
 **Worktrees isolate files, not privileges.** Agents run as you. The runner removes `GH_TOKEN` and `GITHUB_TOKEN` from an agent's environment, but it can still reach your `gh` login, ssh agent and git credential helpers.
 
-**The audit gate is the real enforcement.** `gitloop/audit` runs on the base branch's copy of the workflow and fails closed. It takes authority from the plan and config on the base branch and from the PR author GitHub recorded, never from files on the PR's head (except a plan PR's own plan). It checks:
+**The audit gate is the real enforcement, for `gitloop/` branches.** `gitloop/audit` runs on the base branch's copy of the workflow and fails closed. It takes authority from the plan and config on the base branch and from the PR author GitHub recorded, never from files on the PR's head (except a plan PR's own plan). It checks:
 
 - **Lineage:** the PR traces to a real decision or a task in a merged plan.
 - **Authority:** a plan PR's author is an assignee of the decision and a member of its domain. A task's plan must have merged through its plan branch, from such a member.
 - **Boundary:** a task PR stays inside `allowed_paths`, and a plan PR changes only its plan file.
 
 The audit only protects you if it is a required check.
+
+**Any other branch skips the audit and gets a green check.** A PR whose head isn't under `gitloop/` is skipped and passes, whatever it changes. An agent with your credentials can push out-of-bounds work to `feature-x` and get a green `gitloop/audit`, including changes to `.gitloop/config.yml`, which decides who holds authority, or to `.github/workflows/`. Require human review or code owners on non-gitloop PRs and on `.gitloop/` and `.github/`.
+
+One thing still holds: spawn's provenance check refuses a plan merged from any branch but its plan branch, and creates nothing. If such a merge changes a plan whose tasks already exist, those tasks' PRs fail the audit's Authority check.
 
 **A session's limits.** A session discards file changes and commits, but it can't stop an agent pushing with your credentials. Branches or tags it creates survive, and are named in a warning.
 
@@ -162,7 +166,8 @@ Not in this MVP:
 
 **Boundaries and exposure**
 
-- `allowed_paths: **` lets a task change `.gitloop/config.yml` and `.github/workflows/`; only `.gitloop/plans/` is always out of bounds.
+- A PR whose head isn't under `gitloop/` skips the audit and gets a green `gitloop/audit`, whatever it changes, including `.gitloop/config.yml` and `.github/workflows/`. Require human review or code owners on non-gitloop PRs and on `.gitloop/` and `.github/`. Spawn's provenance check still refuses a plan merged from another branch.
+- `allowed_paths: **` lets a task change `.gitloop/config.yml` and `.github/workflows/`. The audit and the runner always refuse `.gitloop/plans/`. The runner also refuses `.gitloop/context.md`, but the audit doesn't check that path.
 - A net-diff boundary check means intermediate commits can carry out-of-bounds content into pushed history.
 - Failure comments post the agent's output unfiltered to the issue; don't run on public repos with secrets in the agent's environment.
 - Claim refs aren't deleted after a task closes. Branches or tags an agent creates during a session survive, and are named in a warning.

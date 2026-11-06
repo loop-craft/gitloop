@@ -1197,6 +1197,57 @@ func TestFullLoop_RogueHumanPush(t *testing.T) {
 		assertCheck(t, report, audit.Authority, false, "mallory", "not an assignee", "not a member")
 	})
 
+	// The audit skips anything not under gitloop/. The README warns about this, and
+	// these pin both what that lets through and what still holds.
+	t.Run("ordinary branch is skipped whatever it changes", func(t *testing.T) {
+		l := planMerged(t)
+		pr := l.openPR("mallory", "feature-x", map[string]string{
+			roguePath:                       "stolen\n",
+			".gitloop/config.yml":           repoConfig + "  rogue:\n    users: [mallory]\n",
+			".github/workflows/gitloop.yml": "name: neutralised\n",
+		})
+		report := l.audit(pr)
+		if !report.Passed() || report.Kind != audit.KindSkipped {
+			t.Fatalf("want a skipped audit that passes:\n%s", report)
+		}
+	})
+
+	t.Run("new plan merged from an ordinary branch spawns nothing", func(t *testing.T) {
+		l := newLoop(t)
+		n, err := decision.New(ctx, l.hub, "product", "Pricing", "Which tiers?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine := fmt.Sprintf("version: \"1.0\"\ndecision_id: %d\ndomain: product\nstatus: resolved\nspawned_tasks:\n  - key: open-it-all\n    domain: frontend\n    title: Anything goes\n    allowed_paths: [\"**\"]\n", n)
+		before := l.mergeAfterAudit(l.openPR("alice", "feature-x", map[string]string{plan.Path(n): mine}), audit.KindSkipped)
+
+		res, err := l.ciSpawn(before)
+		if err == nil || !strings.Contains(err.Error(), "not the plan branch") {
+			t.Fatalf("spawn: %+v, %v", res, err)
+		}
+		tasks, err := l.hub.ListIssues(ctx, []string{state.LabelTask}, "all")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 0 {
+			t.Errorf("%d task issues exist", len(tasks))
+		}
+		l.assertOpen(n)
+	})
+
+	t.Run("plan edited from an ordinary branch fails its tasks' audit", func(t *testing.T) {
+		l := planMerged(t)
+		widened := strings.ReplaceAll(onboardingPlan, `- "packages/ui/src/components/stepper/**"`, `- "**"`)
+		l.mergeAfterAudit(l.openPR("alice", "feature-x", map[string]string{plan.Path(decisionID): widened}), audit.KindSkipped)
+
+		branch := runner.BranchName(decisionID, l.shell.Number, l.shell.Title)
+		report := l.audit(l.openPR("mallory", branch, map[string]string{roguePath: "stolen\n"}))
+		if report.Passed() {
+			t.Fatalf("want a failing audit:\n%s", report)
+		}
+		assertCheck(t, report, audit.Authority, false, "not the plan branch")
+	})
+
 	t.Run("plan pushed straight to the base branch", func(t *testing.T) {
 		l := newLoop(t)
 		n, err := decision.New(ctx, l.hub, "product", "Pricing", "Which tiers?")
