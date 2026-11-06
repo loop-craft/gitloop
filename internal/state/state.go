@@ -31,6 +31,14 @@ const (
 	StatusPROpen  = "status:pr-open"
 )
 
+// StatusLabels returns every decision and task status label, in a new slice.
+func StatusLabels() []string {
+	return []string{
+		StatusOpen, StatusInProgress, StatusResolved, StatusDismissed,
+		StatusReady, StatusClaimed, StatusRunning, StatusTesting, StatusBlocked, StatusPROpen,
+	}
+}
+
 // DomainLabel returns the label for domain d.
 func DomainLabel(d string) string { return "domain:" + d }
 

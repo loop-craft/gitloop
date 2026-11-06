@@ -440,6 +440,19 @@ func (f *Fake) EnsureLabels(ctx context.Context, names []string) error {
 	return nil
 }
 
+func (f *Fake) ListLabels(ctx context.Context) ([]string, error) {
+	defer f.mu.Unlock()
+	if err := f.enter(ctx, "ListLabels"); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(f.labels))
+	for l := range f.labels {
+		out = append(out, l)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 func (f *Fake) BranchSHA(ctx context.Context, branch string) (string, error) {
 	defer f.mu.Unlock()
 	if err := f.enter(ctx, "BranchSHA"); err != nil {

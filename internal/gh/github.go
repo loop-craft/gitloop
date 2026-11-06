@@ -230,6 +230,17 @@ func (c *githubClient) EnsureLabels(ctx context.Context, names []string) error {
 	return nil
 }
 
+func (c *githubClient) ListLabels(ctx context.Context) ([]string, error) {
+	var out []string
+	for l, err := range c.gh.Issues.ListLabelsIter(ctx, c.owner, c.repo, &github.ListOptions{PerPage: perPage}) {
+		if err != nil {
+			return nil, wrap("list labels", err)
+		}
+		out = append(out, l.GetName())
+	}
+	return out, nil
+}
+
 func isAlreadyExists(err error) bool {
 	var e *github.ErrorResponse
 	if !errors.As(err, &e) {

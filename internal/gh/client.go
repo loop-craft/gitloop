@@ -91,6 +91,8 @@ type Client interface {
 	CloseIssue(ctx context.Context, n int, reason string) error
 	// EnsureLabels creates the labels that don't exist yet.
 	EnsureLabels(ctx context.Context, names []string) error
+	// ListLabels returns the name of every label in the repo.
+	ListLabels(ctx context.Context) ([]string, error)
 
 	BranchSHA(ctx context.Context, branch string) (string, error)
 	// CreateRef returns ErrRefExists only when the ref already exists; any

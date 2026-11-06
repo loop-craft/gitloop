@@ -860,3 +860,40 @@ func TestGithubClient_EnableAutoMergeMissingPR(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestGithubClient_ListLabelsPaginates(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r/labels", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("per_page"); got != "100" {
+			t.Errorf("per_page = %q", got)
+		}
+		if r.URL.Query().Get("page") == "2" {
+			reply(w, 200, `[{"name":"b"}]`)
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s/repos/o/r/labels?page=2>; rel="next"`, r.Host))
+		reply(w, 200, `[{"name":"a"}]`)
+	})
+	got, err := c.ListLabels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got) != "[a b]" {
+		t.Fatalf("labels = %v", got)
+	}
+}
+
+func TestGithubClient_ListLabelsPropagatesLaterPageError(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r/labels", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			reply(w, 500, `{"message":"boom"}`)
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s/repos/o/r/labels?page=2>; rel="next"`, r.Host))
+		reply(w, 200, `[{"name":"a"}]`)
+	})
+	if got, err := c.ListLabels(ctx); err == nil {
+		t.Fatalf("labels = %v, want error", got)
+	}
+}

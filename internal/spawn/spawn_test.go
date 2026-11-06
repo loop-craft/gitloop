@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -361,5 +362,13 @@ func TestRun_RefusesDismissedOrNonDecisionParent(t *testing.T) {
 				t.Fatalf("comments %q", f.Comments(specID))
 			}
 		})
+	}
+}
+
+func TestLabelsFor_StatusLabelsAreKnownToState(t *testing.T) {
+	for _, l := range labelsFor(&plan.Plan{}) {
+		if strings.HasPrefix(l, "status:") && !slices.Contains(state.StatusLabels(), l) {
+			t.Errorf("spawn creates %q, which state.StatusLabels omits", l)
+		}
 	}
 }

@@ -1,7 +1,12 @@
 package state
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -70,5 +75,43 @@ func TestRenderBody_KeepsHumanText(t *testing.T) {
 	}
 	if !strings.Contains(body, "<!-- gitloop: {") || !strings.HasSuffix(strings.TrimSpace(body), "-->") {
 		t.Fatalf("metadata block missing: %q", body)
+	}
+}
+
+// TestStatusLabels_CoversEveryStatusConstant reads this package's source, so a
+// status added to the constants can't be missed by StatusLabels, and so by init.
+func TestStatusLabels_CoversEveryStatusConstant(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "state.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || !strings.HasPrefix(spec.Names[0].Name, "Status") {
+			return true
+		}
+		value, err := strconv.Unquote(spec.Values[0].(*ast.BasicLit).Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, value)
+		return true
+	})
+	if len(want) == 0 {
+		t.Fatal("found no Status constants")
+	}
+	got := StatusLabels()
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("StatusLabels() = %v, want %v", got, want)
+	}
+}
+
+func TestStatusLabels_ReturnsAFreshSlice(t *testing.T) {
+	StatusLabels()[0] = "changed"
+	if StatusLabels()[0] == "changed" {
+		t.Fatal("callers share one slice")
 	}
 }

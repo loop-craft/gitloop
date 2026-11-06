@@ -1,0 +1,12 @@
+# gitloop repo config. Replace each handle with who may approve work in that
+# domain, or use "team: org/slug" instead of "users". `gitloop doctor` warns while
+# a placeholder remains.
+version: "1.0"
+# If you change base_branch, delete .github/workflows/gitloop.yml and run
+# `gitloop init` again, so that the workflow watches the same branch.
+base_branch: main
+domains:
+  backend:
+    users: ["<your-github-handle>"]
+  frontend:
+    users: ["<your-github-handle>"]

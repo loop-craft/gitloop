@@ -468,3 +468,21 @@ func TestFake_HonoursCancelledContext(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestFake_ListLabels(t *testing.T) {
+	f := NewFake()
+	if err := f.EnsureLabels(ctx, []string{"b", "a"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.ListLabels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got) != "[a b]" {
+		t.Fatalf("labels = %v", got)
+	}
+	f.FailOn("ListLabels", 0, nil)
+	if _, err := f.ListLabels(ctx); err == nil {
+		t.Fatal("want injected failure")
+	}
+}
