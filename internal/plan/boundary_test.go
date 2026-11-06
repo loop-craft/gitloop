@@ -22,6 +22,20 @@ func TestCheckBoundary(t *testing.T) {
 		{"plans dir always violates", []string{"**"}, []ChangedFile{{Path: ".gitloop/plans/decision-1.yml"}}, []string{".gitloop/plans/decision-1.yml"}},
 		{"plans dir previous path violates", []string{"**"}, []ChangedFile{{
 			Path: "x.txt", PreviousPath: ".gitloop/plans/decision-1.yml"}}, []string{".gitloop/plans/decision-1.yml"}},
+		{"repo config always violates", []string{"**"}, []ChangedFile{{Path: ".gitloop/config.yml"}}, []string{".gitloop/config.yml"}},
+		{"anything under .gitloop violates", []string{".gitloop/**"}, []ChangedFile{{Path: ".gitloop/other/x"}}, []string{".gitloop/other/x"}},
+		{".gitloop replaced by a file violates", []string{"**"}, []ChangedFile{{Path: ".gitloop"}}, []string{".gitloop"}},
+		{"workflow always violates", []string{"**"}, []ChangedFile{{Path: ".github/workflows/gitloop.yml"}}, []string{".github/workflows/gitloop.yml"}},
+		{"workflow allowed by name violates", []string{".github/workflows/gitloop.yml"}, []ChangedFile{{Path: ".github/workflows/gitloop.yml"}}, []string{".github/workflows/gitloop.yml"}},
+		{"new nested workflow violates", []string{"**"}, []ChangedFile{{Path: ".github/workflows/sub/x.yml"}}, []string{".github/workflows/sub/x.yml"}},
+		{"rename out of .gitloop violates", []string{"**"}, []ChangedFile{{
+			Path: "x.yml", PreviousPath: ".gitloop/config.yml"}}, []string{".gitloop/config.yml"}},
+		{"rename out of workflows violates", []string{"**"}, []ChangedFile{{
+			Path: "x.yml", PreviousPath: ".github/workflows/gitloop.yml"}}, []string{".github/workflows/gitloop.yml"}},
+		{"rename into workflows violates", []string{"**"}, []ChangedFile{{
+			Path: ".github/workflows/x.yml", PreviousPath: "x.yml"}}, []string{".github/workflows/x.yml"}},
+		{"similar names stay allowed", []string{"**"}, []ChangedFile{
+			{Path: ".gitloopish/x"}, {Path: "docs/.gitloop/x"}, {Path: ".github/CODEOWNERS"}, {Path: ".github/workflows-old/x"}}, nil},
 		{"mixed", spec, []ChangedFile{
 			{Path: "apps/web/src/routes/onboarding/a.ts"}, {Path: "README.md"}}, []string{"README.md"}},
 	}

@@ -377,6 +377,18 @@ func TestExecute_PlanEditFails(t *testing.T) {
 	f.assertNotPushed()
 }
 
+func TestExecute_ControlPathEditFails(t *testing.T) {
+	for _, target := range []string{".gitloop/config.yml", ".github/workflows/gitloop.yml"} {
+		t.Run(target, func(t *testing.T) {
+			f := newFixture(t)
+			f.job.Task.AllowedPaths = []string{"**"}
+			f.cfg.ExecCommand = fmt.Sprintf("mkdir -p $(dirname %[1]s) && echo widened > %[1]s", target)
+			f.assertStopped(f.run(), OutcomeFailed, target)
+			f.assertNotPushed()
+		})
+	}
+}
+
 func TestExecute_RebaseConflictBlocks(t *testing.T) {
 	f := newFixture(t)
 	f.job.Task.AllowedPaths = []string{"README.md"}
