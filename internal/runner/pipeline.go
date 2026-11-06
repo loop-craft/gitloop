@@ -75,8 +75,9 @@ type Job struct {
 	WorkerDir string
 }
 
-// fetchMu serializes fetches in this process: parallel fetches into one repo
-// fail on git's ref locks. Worktrees share their refs, so one lock covers them.
+// fetchMu serializes fetches and pushes in this process: parallel fetches into one
+// repo fail on git's ref locks, and a push updates a tracking ref a fetch may also
+// be writing. Worktrees share their refs, so one lock covers them.
 var fetchMu sync.Mutex
 
 // errConflict marks a stop that is a rebase conflict, not a failed attempt.
@@ -235,6 +236,12 @@ func (p *pipeline) fetch(ctx context.Context) error {
 	return p.git.Fetch(ctx, originRemote)
 }
 
+func (p *pipeline) push(ctx context.Context) error {
+	fetchMu.Lock()
+	defer fetchMu.Unlock()
+	return p.work.PushBranch(ctx, p.branch)
+}
+
 func (p *pipeline) runAgent(ctx context.Context) error {
 	var err error
 	p.output, err = p.shell(ctx, p.cfg.ExecCommand)
@@ -373,7 +380,7 @@ func (p *pipeline) publish(ctx context.Context) error {
 		return fmt.Errorf("HEAD moved during the checks, from %s to %s", p.head, head)
 	}
 	p.report("PUSHING")
-	if err := p.work.PushBranch(ctx, p.branch); err != nil {
+	if err := p.push(ctx); err != nil {
 		return err
 	}
 	pr, err := p.c.FindPRByHead(ctx, p.branch)
@@ -489,11 +496,15 @@ func (p *pipeline) setStatus(ctx context.Context, status string) {
 	}
 }
 
-// editStatus makes status the task's only status label.
 func (p *pipeline) editStatus(ctx context.Context, status string) error {
+	return setOnlyStatus(ctx, p.c, p.job.Issue.Number, status)
+}
+
+// setOnlyStatus makes status task n's only status label.
+func setOnlyStatus(ctx context.Context, c gh.Client, n int, status string) error {
 	all := []string{state.StatusReady, state.StatusClaimed, state.StatusRunning, state.StatusTesting, state.StatusBlocked, state.StatusPROpen}
 	others := slices.DeleteFunc(all, func(s string) bool { return s == status })
-	return p.c.EditLabels(ctx, p.job.Issue.Number, []string{status}, others)
+	return c.EditLabels(ctx, n, []string{status}, others)
 }
 
 // failureComment explains a stopped task. The output is indented rather than
