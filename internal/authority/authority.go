@@ -38,9 +38,10 @@ func IsMember(ctx context.Context, c gh.Client, a config.DomainAuthority, login 
 }
 
 // VerifyPlanProvenance checks that the plan on baseBranch was merged through a
-// PR into baseBranch whose author belongs to plan.Domain, and returns that
-// author. A direct push has no PR and fails, as does an empty or unconfigured
-// domain.
+// PR from the decision's plan branch into baseBranch, whose author belongs to
+// plan.Domain, and returns that author. A direct push has no PR and fails, as
+// does an empty or unconfigured domain. Any other branch fails because the audit
+// skips ordinary branches, so such a PR never had the plan-PR checks.
 func VerifyPlanProvenance(ctx context.Context, c gh.Client, repo *config.Repo, p *plan.Plan, baseBranch string) (string, error) {
 	if p.Domain == "" {
 		return "", fmt.Errorf("plan for decision #%d has no domain", p.DecisionID)
@@ -63,6 +64,9 @@ func VerifyPlanProvenance(ctx context.Context, c gh.Client, repo *config.Repo, p
 	}
 	if pr.Base != baseBranch {
 		return "", fmt.Errorf("PR #%d merged into %q, not %q", pr.Number, pr.Base, baseBranch)
+	}
+	if want := plan.Branch(p.DecisionID); pr.Head != want {
+		return "", fmt.Errorf("PR #%d merged from branch %q, not the plan branch %q", pr.Number, pr.Head, want)
 	}
 	member, err := IsMember(ctx, c, auth, pr.Author)
 	if err != nil {

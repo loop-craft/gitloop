@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -78,4 +79,85 @@ func TestChangedPlanFiles(t *testing.T) {
 			t.Fatalf("since %q: got %v, want %v", since, got, want)
 		}
 	}
+}
+
+// spawnRepo is a checkout with a regular repo config and no plans, with the
+// environment spawn needs to reach its file reads without any network call.
+func spawnRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	writeContent(t, dir, ".gitloop/config.yml", "domains: {}\n")
+	t.Chdir(dir)
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	t.Setenv("GH_TOKEN", "x")
+	return dir
+}
+
+func writeContent(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	write(t, dir, rel)
+	if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func link(t *testing.T, dir, rel, target string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, rel)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, rel)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func spawnErr(t *testing.T) error {
+	t.Helper()
+	root := newRootCmd()
+	root.SetOut(new(bytes.Buffer))
+	root.SetArgs([]string{"spawn"})
+	return root.Execute()
+}
+
+func TestSpawn_RejectsSymlinkedPlan(t *testing.T) {
+	t.Run("at the file", func(t *testing.T) {
+		dir := spawnRepo(t)
+		writeContent(t, dir, "elsewhere.yml", "not read")
+		link(t, dir, ".gitloop/plans/decision-1.yml", "../../elsewhere.yml")
+		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("at the plans directory", func(t *testing.T) {
+		dir := spawnRepo(t)
+		writeContent(t, dir, "real/decision-1.yml", "not read")
+		link(t, dir, ".gitloop/plans", "../real")
+		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestSpawn_RejectsSymlinkedRepoConfig(t *testing.T) {
+	t.Run("at the file", func(t *testing.T) {
+		dir := spawnRepo(t)
+		if err := os.Rename(filepath.Join(dir, ".gitloop/config.yml"), filepath.Join(dir, "cfg.yml")); err != nil {
+			t.Fatal(err)
+		}
+		link(t, dir, ".gitloop/config.yml", "../cfg.yml")
+		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("at the directory", func(t *testing.T) {
+		dir := spawnRepo(t)
+		if err := os.Rename(filepath.Join(dir, ".gitloop"), filepath.Join(dir, "real")); err != nil {
+			t.Fatal(err)
+		}
+		link(t, dir, ".gitloop", "real")
+		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }

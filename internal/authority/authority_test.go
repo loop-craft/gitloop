@@ -15,11 +15,16 @@ var ctx = context.Background()
 
 func provFixture(t *testing.T, author, base string) (*gh.Fake, *config.Repo, *plan.Plan) {
 	t.Helper()
+	return provFixtureFrom(t, author, base, plan.Branch(7))
+}
+
+func provFixtureFrom(t *testing.T, author, base, head string) (*gh.Fake, *config.Repo, *plan.Plan) {
+	t.Helper()
 	f := gh.NewFake()
 	f.SetBranch("main", "base")
-	f.SetBranch("feat", "head")
+	f.SetBranch(head, "head")
 	f.SetActor(author)
-	pr, err := f.CreatePR(ctx, gh.NewPR{Title: "plan", Head: "feat", Base: base})
+	pr, err := f.CreatePR(ctx, gh.NewPR{Title: "plan", Head: head, Base: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +59,29 @@ func TestProvenance_NonMemberFails(t *testing.T) {
 	f, repo, p := provFixture(t, "mallory", "main")
 	if _, err := VerifyPlanProvenance(ctx, f, repo, p, "main"); err == nil {
 		t.Fatal("want error for non-member author")
+	}
+}
+
+func TestProvenance_PlanFromOtherBranchFails(t *testing.T) {
+	for _, head := range []string{
+		"feature/x",
+		"Gitloop/d7/plan",
+		"gitloop/D7/plan",
+		"gitloop/d8/plan",
+		"gitloop/d7/t9-x",
+		"gitloop/d7/plan-2",
+	} {
+		t.Run(head, func(t *testing.T) {
+			f, repo, p := provFixtureFrom(t, "alice", "main", head) // alice is a domain member
+			_, err := VerifyPlanProvenance(ctx, f, repo, p, "main")
+			if err == nil || !strings.Contains(err.Error(), plan.Branch(7)) {
+				t.Fatalf("want an error naming %s, got %v", plan.Branch(7), err)
+			}
+			// A denial, not a failed API call: callers report it as the plan's fault.
+			if errors.Unwrap(err) != nil {
+				t.Fatalf("denial wraps %v", errors.Unwrap(err))
+			}
+		})
 	}
 }
 

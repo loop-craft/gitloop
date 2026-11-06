@@ -17,6 +17,10 @@ var (
 	// ErrTooManyFiles means a PR reached GitHub's file-list cap, so the list
 	// may be truncated and can't be trusted.
 	ErrTooManyFiles = errors.New("gh: PR file list reached GitHub's cap and may be truncated")
+	// ErrSymlink means a component of a path is a symlink. GitHub's Contents API
+	// follows those and reports a file, so what such a path holds can change
+	// without the path's own history changing.
+	ErrSymlink = errors.New("gh: path is or passes through a symlink")
 )
 
 // maxPRFiles is the most files GitHub lists for one PR. Reaching it is treated
@@ -101,7 +105,8 @@ type Client interface {
 	// ListPRFiles returns ErrTooManyFiles at GitHub's 3000-file cap.
 	ListPRFiles(ctx context.Context, n int) ([]plan.ChangedFile, error)
 
-	// GetFile errors for anything but a regular file.
+	// GetFile errors for anything but a regular file, with ErrSymlink if any
+	// component of path is a symlink at ref.
 	GetFile(ctx context.Context, path, ref string) ([]byte, error)
 	LastCommitForPath(ctx context.Context, path, ref string) (string, error)
 	// MergedPRForCommit returns a merged PR containing sha, or nil, nil. It

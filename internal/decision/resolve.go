@@ -32,7 +32,7 @@ func Resolve(ctx context.Context, c gh.Client, git gitx.Repo, repo *config.Repo,
 		return 0, err
 	}
 
-	branch := fmt.Sprintf("gitloop/d%d/plan", n)
+	branch := plan.Branch(n)
 	current, err := branchHoldsPlan(ctx, git, "origin/"+branch, "origin/"+repo.BaseBranch, plan.Path(n), data)
 	if err != nil {
 		return 0, err
@@ -66,7 +66,7 @@ func Resolve(ctx context.Context, c gh.Client, git gitx.Repo, repo *config.Repo,
 
 func loadValidPlan(dir string, repo *config.Repo, n int, domain string) ([]byte, error) {
 	target := plan.Path(n)
-	data, err := readPlanFile(dir, target)
+	data, err := gitx.Repo{Dir: dir}.ReadRegularFile(target)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("no plan at %s; run `gitloop decision session %d` first", target, n)
 	}

@@ -91,6 +91,12 @@ func TestValidate_ReportsAllProblems(t *testing.T) {
 	}
 }
 
+func TestBranch(t *testing.T) {
+	if got := Branch(42); got != "gitloop/d42/plan" {
+		t.Fatalf("Branch(42) = %q", got)
+	}
+}
+
 func TestParse_RejectsUnknownField(t *testing.T) {
 	_, err := Parse([]byte("version: \"1.0\"\nbogus: 1\n"))
 	if err == nil {

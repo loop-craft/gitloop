@@ -167,6 +167,9 @@ func loadBaseInputs(ctx context.Context, c gh.Client, pr gh.PR) (baseInputs, err
 	case errors.Is(err, gh.ErrNotFound):
 		in.repoProblem = fmt.Sprintf("no repo config at %s on %q", repoConfigPath, pr.Base)
 		return in, nil
+	case errors.Is(err, gh.ErrSymlink):
+		in.repoProblem = fmt.Sprintf("repo config %s on %q is or passes through a symlink", repoConfigPath, pr.Base)
+		return in, nil
 	case err != nil:
 		return in, fmt.Errorf("read repo config: %w", err)
 	}
@@ -190,13 +193,16 @@ func (in baseInputs) repoProblems(pr gh.PR) []string {
 	return nil
 }
 
-// readPlan returns the plan at ref. A missing or unparsable plan is a problem
-// for the report, not an error.
+// readPlan returns the plan at ref. A missing, symlinked or unparsable plan is a
+// problem for the report, not an error.
 func readPlan(ctx context.Context, c gh.Client, decision int, ref string) (*plan.Plan, string, error) {
 	path := plan.Path(decision)
 	data, err := c.GetFile(ctx, path, ref)
 	if errors.Is(err, gh.ErrNotFound) {
 		return nil, fmt.Sprintf("no plan at %s on %q", path, ref), nil
+	}
+	if errors.Is(err, gh.ErrSymlink) {
+		return nil, fmt.Sprintf("plan %s on %q is or passes through a symlink", path, ref), nil
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("read plan: %w", err)

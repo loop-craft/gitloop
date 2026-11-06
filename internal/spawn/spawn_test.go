@@ -47,9 +47,9 @@ func fixture(t *testing.T) (*gh.Fake, *config.Repo, *plan.Plan) {
 	}
 	f.SetNextNumber(100)
 	f.SetBranch("main", "base")
-	f.SetBranch("plan", "head")
+	f.SetBranch(plan.Branch(specID), "head")
 	f.SetActor("alice")
-	pr, err := f.CreatePR(ctx, gh.NewPR{Title: "plan", Head: "plan", Base: "main"})
+	pr, err := f.CreatePR(ctx, gh.NewPR{Title: "plan", Head: plan.Branch(specID), Base: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}

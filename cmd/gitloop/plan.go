@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
 	"github.com/IlanEiland1/gitloop/internal/config"
+	"github.com/IlanEiland1/gitloop/internal/gitx"
 	"github.com/IlanEiland1/gitloop/internal/plan"
 )
 
@@ -31,7 +31,7 @@ func newPlanCmd() *cobra.Command {
 }
 
 func validatePlanFile(file string) error {
-	cfg, err := os.ReadFile(filepath.Join(".gitloop", "config.yml"))
+	cfg, err := gitx.Repo{Dir: "."}.ReadRegularFile(repoConfigFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return errors.New("no .gitloop/config.yml here: it lists the known domains a plan is checked against; run this from the repository root")
 	}

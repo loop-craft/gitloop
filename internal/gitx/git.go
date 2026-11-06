@@ -95,6 +95,36 @@ func (r Repo) WorktreeAddDetached(ctx context.Context, path, startPoint string) 
 	return err
 }
 
+// ReadRegularFile reads the regular file at the slash-separated rel under the
+// repo. It rejects a symlink at any level, because a link's target can change
+// without the linked path's history changing, and could lie outside the repo. A
+// missing file returns an error matching fs.ErrNotExist.
+func (r Repo) ReadRegularFile(rel string) ([]byte, error) {
+	root, err := os.OpenRoot(r.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	parts := strings.Split(rel, "/")
+	for i := range parts {
+		p := strings.Join(parts[:i+1], "/")
+		fi, err := root.Lstat(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", rel, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s: %s is a symlink", rel, p)
+		}
+		if i < len(parts)-1 && !fi.IsDir() {
+			return nil, fmt.Errorf("%s: %s is not a directory", rel, p)
+		}
+		if i == len(parts)-1 && !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", rel)
+		}
+	}
+	return root.ReadFile(rel)
+}
+
 // WorktreeRemove force-removes the worktree at path and prunes its record. A
 // path that is already gone is not an error. A registered worktree whose .git
 // link was damaged is deleted anyway; anything unregistered is refused.

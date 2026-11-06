@@ -561,6 +561,19 @@ func TestTick_BadPlanBlocks(t *testing.T) {
 	}
 }
 
+func TestTick_SymlinkedPlanIsAProblemNotARetry(t *testing.T) {
+	pf := newPoolFixture(t)
+	task := pf.addTask("task", "backend")
+	pf.fake.SetSymlink("main", plan.Path(decisionNumber))
+	p := pf.newPool(2, false)
+	tickAndWait(t, p)
+	pf.assertExecuted(task, 0)
+	comments := pf.fake.Comments(task.Number)
+	if len(comments) != 1 || !strings.Contains(comments[0], "symlink") {
+		t.Errorf("comments %q, want one naming the symlink", comments)
+	}
+}
+
 func TestTick_PlanReadErrorLeavesTaskReady(t *testing.T) {
 	pf := newPoolFixture(t)
 	task := pf.addTask("task", "backend")

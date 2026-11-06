@@ -219,6 +219,24 @@ func TestFake_PRHeadSHATracksBranch(t *testing.T) {
 	}
 }
 
+func TestFake_Symlinks(t *testing.T) {
+	f := NewFake()
+	f.SetFile("main", "dir/sub/a.yml", []byte("x"))
+	f.SetFile("other", "dir/sub/a.yml", []byte("x"))
+	f.SetSymlink("main", "dir/sub")
+	for _, p := range []string{"dir/sub", "dir/sub/a.yml"} {
+		if _, err := f.GetFile(ctx, p, "main"); !errors.Is(err, ErrSymlink) {
+			t.Errorf("%s: err = %v", p, err)
+		}
+	}
+	if _, err := f.GetFile(ctx, "dir/subway", "main"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("sibling: err = %v", err)
+	}
+	if _, err := f.GetFile(ctx, "dir/sub/a.yml", "other"); err != nil {
+		t.Errorf("other ref: err = %v", err)
+	}
+}
+
 func TestFake_Files(t *testing.T) {
 	f := NewFake()
 	f.SetFile("main", "a.txt", []byte("hello"))

@@ -454,7 +454,7 @@ func TestRun_TouchingPlansFails(t *testing.T) {
 func TestRun_UnauthorizedApproverFails(t *testing.T) {
 	fx := newTaskFixture(t, "backend")
 	fx.f.SetActor("mallory")
-	bad, err := fx.f.CreatePR(ctx, gh.NewPR{Title: "plan", Head: "evil", Base: "main"})
+	bad, err := fx.f.CreatePR(ctx, gh.NewPR{Title: "plan", Head: planBranch, Base: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,6 +466,87 @@ func TestRun_UnauthorizedApproverFails(t *testing.T) {
 	wantFailed(t, r, Authority, "mallory")
 	if !check(t, r, Lineage).Passed || !check(t, r, Boundary).Passed {
 		t.Fatalf("only Authority should fail:\n%s", r)
+	}
+}
+
+func TestRun_PlanMergedFromOtherBranchFails(t *testing.T) {
+	// The ordinary PR was skipped by the audit, so the plan-PR checks never ran on
+	// it. Its author being a domain member must not make the plan authoritative.
+	for _, head := range []string{"feature/x", "Gitloop/d42/plan"} {
+		t.Run(head, func(t *testing.T) {
+			fx := newTaskFixture(t, "backend")
+			fx.f.SetActor("alice")
+			fx.f.SetBranch(head, "other-sha")
+			pr, err := fx.f.CreatePR(ctx, gh.NewPR{Title: "rewrite plan", Head: head, Base: "main"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fx.f.SetPRFiles(pr.Number, []plan.ChangedFile{{Path: plan.Path(decisionID)}})
+			skipped, err := Run(ctx, fx.f, pr.Number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if skipped.Kind != KindSkipped {
+				t.Fatalf("kind = %q; the ordinary PR itself stays skipped", skipped.Kind)
+			}
+			if err := fx.f.MergePR(pr.Number); err != nil {
+				t.Fatal(err)
+			}
+			fx.f.SetCommitPR("plan-commit", pr.Number)
+
+			r := run(t, fx)
+			wantFailed(t, r, Authority, planBranch)
+			if !check(t, r, Lineage).Passed || !check(t, r, Boundary).Passed {
+				t.Fatalf("only Authority should fail:\n%s", r)
+			}
+		})
+	}
+}
+
+func TestRun_SymlinkedPlanOnBaseFails(t *testing.T) {
+	for _, link := range []string{plan.Path(decisionID), ".gitloop/plans", ".gitloop"} {
+		t.Run(link, func(t *testing.T) {
+			fx := newTaskFixture(t, "backend")
+			fx.f.SetSymlink("main", link)
+			r := run(t, fx)
+			wantAllNamedChecks(t, r)
+			wantFailed(t, r, Lineage, "symlink")
+			wantFailed(t, r, Authority)
+			wantFailed(t, r, Boundary)
+		})
+	}
+}
+
+func TestRun_SymlinkedRepoConfigFails(t *testing.T) {
+	for _, link := range []string{configPath, ".gitloop"} {
+		t.Run("task "+link, func(t *testing.T) {
+			fx := newTaskFixture(t, "backend")
+			fx.f.SetSymlink("main", link)
+			r := run(t, fx)
+			wantAllNamedChecks(t, r)
+			wantFailed(t, r, Lineage, "repo config", "symlink")
+			wantFailed(t, r, Authority, "repo config", "symlink")
+		})
+		t.Run("plan "+link, func(t *testing.T) {
+			fx := newPlanFixture(t, "backend")
+			fx.f.SetSymlink("main", link)
+			r := run(t, fx)
+			wantAllNamedChecks(t, r)
+			wantFailed(t, r, Lineage, "repo config", "symlink")
+			wantFailed(t, r, Authority, "repo config", "symlink")
+		})
+	}
+}
+
+func TestRun_PlanPRSymlinkFails(t *testing.T) {
+	for _, link := range []string{plan.Path(decisionID), ".gitloop/plans"} {
+		t.Run(link, func(t *testing.T) {
+			fx := newPlanFixture(t, "backend")
+			fx.f.SetSymlink(planHeadSHA, link)
+			r := run(t, fx)
+			wantAllNamedChecks(t, r)
+			wantFailed(t, r, Lineage, "symlink")
+		})
 	}
 }
 

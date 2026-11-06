@@ -87,3 +87,17 @@ func TestPlanValidate_RequiresFileArg(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestPlanValidate_RejectsSymlinkedRepoConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeContent(t, dir, "cfg.yml", backendConfig)
+	link(t, dir, ".gitloop/config.yml", "../cfg.yml")
+	writeContent(t, dir, "p.yml", validPlan)
+	root := newRootCmd()
+	root.SetOut(new(bytes.Buffer))
+	root.SetArgs([]string{"plan", "validate", "p.yml"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("err = %v", err)
+	}
+}

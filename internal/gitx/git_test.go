@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1060,5 +1061,54 @@ func TestRun_CancelStillStopsDetachedChild(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancel didn't stop the command")
+	}
+}
+
+func TestReadRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	for p, content := range map[string]string{"a/b/file.yml": "hello", "a/real/c.yml": "other"} {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		"a/b/in-root.yml": "file.yml",
+		"a/b/out.yml":     outside,
+		"a/linked":        "real",
+		"top":             "a",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := Repo{Dir: dir}
+
+	got, err := r.ReadRegularFile("a/b/file.yml")
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, p := range []string{"a/b/in-root.yml", "a/b/out.yml", "a/linked/c.yml", "top/b/file.yml"} {
+		if _, err := r.ReadRegularFile(p); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Errorf("%s: err = %v, want a symlink rejection", p, err)
+		}
+	}
+	for _, p := range []string{"missing", "a/missing/x"} {
+		if _, err := r.ReadRegularFile(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: err = %v", p, err)
+		}
+	}
+	if _, err := r.ReadRegularFile("a/b"); err == nil {
+		t.Error("read a directory")
+	}
+	if _, err := r.ReadRegularFile("a/b/file.yml/x"); err == nil {
+		t.Error("walked through a file")
 	}
 }

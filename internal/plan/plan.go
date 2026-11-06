@@ -65,6 +65,11 @@ func Path(decisionID int) string {
 	return fmt.Sprintf(".gitloop/plans/decision-%d.yml", decisionID)
 }
 
+// Branch returns the only branch a decision's plan may merge from.
+func Branch(decisionID int) string {
+	return fmt.Sprintf("gitloop/d%d/plan", decisionID)
+}
+
 // Parse decodes a plan strictly: unknown fields are errors. Tasks without a
 // merge mode default to "review".
 func Parse(data []byte) (*Plan, error) {

@@ -607,6 +607,9 @@ func readPlanTask(ctx context.Context, c gh.Client, repo *config.Repo, meta stat
 	if errors.Is(err, gh.ErrNotFound) {
 		return planTask{problem: fmt.Sprintf("its plan %s is not on %s", path, repo.BaseBranch)}, nil
 	}
+	if errors.Is(err, gh.ErrSymlink) {
+		return planTask{problem: fmt.Sprintf("its plan %s on %s is or passes through a symlink", path, repo.BaseBranch)}, nil
+	}
 	if err != nil {
 		return planTask{}, fmt.Errorf("read plan %s: %w", path, err)
 	}

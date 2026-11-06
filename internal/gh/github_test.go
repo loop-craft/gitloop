@@ -546,11 +546,53 @@ func TestGithubClient_ListPRFilesCap(t *testing.T) {
 	}
 }
 
+// serveCommit makes ref resolve to commitSHA, as the Accept header GetCommitSHA1
+// sends asks for: a bare SHA, not JSON.
+func serveCommit(t *testing.T, mux *http.ServeMux, ref, commitSHA string) {
+	t.Helper()
+	mux.HandleFunc("GET /repos/o/r/commits/"+ref, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept"), "sha") {
+			t.Errorf("Accept = %q", r.Header.Get("Accept"))
+		}
+		io.WriteString(w, commitSHA)
+	})
+}
+
+// serveTree answers one level of the Trees API. Each entry is "mode type name sha".
+func serveTree(t *testing.T, mux *http.ServeMux, sha string, entries ...string) {
+	t.Helper()
+	var items []string
+	for _, e := range entries {
+		f := strings.Fields(e)
+		items = append(items, fmt.Sprintf(`{"mode":%q,"type":%q,"path":%q,"sha":%q}`, f[0], f[1], f[2], f[3]))
+	}
+	mux.HandleFunc("GET /repos/o/r/git/trees/"+sha, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("recursive") != "" {
+			t.Errorf("tree %s requested recursively", sha)
+		}
+		reply(w, 200, fmt.Sprintf(`{"sha":%q,"truncated":false,"tree":[%s]}`, sha, strings.Join(items, ",")))
+	})
+}
+
+// forbidContents fails the test if the Contents API is reached for path.
+func forbidContents(t *testing.T, mux *http.ServeMux, path string) {
+	t.Helper()
+	mux.HandleFunc("GET /repos/o/r/contents/"+path, func(w http.ResponseWriter, _ *http.Request) {
+		t.Errorf("contents of %s fetched", path)
+		reply(w, 200, `{"type":"file","encoding":"base64","content":""}`)
+	})
+}
+
 func TestGithubClient_GetFile(t *testing.T) {
 	c, mux := testServer(t)
 	content := base64.StdEncoding.EncodeToString([]byte("hello"))
+	serveCommit(t, mux, "main", "c0")
+	serveTree(t, mux, "c0", "040000 tree dir t1", "100644 blob other b0")
+	serveTree(t, mux, "t1", "100644 blob a.yml b1")
+	// The read is pinned to the commit the walk checked, so a branch moving
+	// between the two can't swap in a symlink.
 	mux.HandleFunc("GET /repos/o/r/contents/dir/a.yml", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("ref") != "main" {
+		if r.URL.Query().Get("ref") != "c0" {
 			t.Errorf("ref = %q", r.URL.Query().Get("ref"))
 		}
 		reply(w, 200, fmt.Sprintf(`{"type":"file","encoding":"base64","content":"%s\n"}`, content))
@@ -559,9 +601,100 @@ func TestGithubClient_GetFile(t *testing.T) {
 	if err != nil || string(got) != "hello" {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	if _, err := c.GetFile(ctx, "missing", "main"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("err = %v", err)
+	for _, missing := range []string{"missing", "dir/missing", "nodir/a.yml", "other/a.yml"} {
+		if _, err := c.GetFile(ctx, missing, "main"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: err = %v", missing, err)
+		}
 	}
+}
+
+func TestGithubClient_GetFileRefWithSlash(t *testing.T) {
+	c, mux := testServer(t)
+	serveCommit(t, mux, "release/1.0", "c0")
+	serveTree(t, mux, "c0", "100644 blob p b1")
+	mux.HandleFunc("GET /repos/o/r/contents/p", replyWith(200, `{"type":"file","encoding":"base64","content":""}`))
+	if _, err := c.GetFile(ctx, "p", "release/1.0"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGithubClient_GetFileRejectsSymlinks(t *testing.T) {
+	t.Run("at the file", func(t *testing.T) {
+		c, mux := testServer(t)
+		serveCommit(t, mux, "main", "c0")
+		serveTree(t, mux, "c0", "040000 tree dir t1")
+		serveTree(t, mux, "t1", "120000 blob a.yml b1")
+		forbidContents(t, mux, "dir/a.yml")
+		if _, err := c.GetFile(ctx, "dir/a.yml", "main"); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("at the top level", func(t *testing.T) {
+		c, mux := testServer(t)
+		serveCommit(t, mux, "main", "c0")
+		serveTree(t, mux, "c0", "120000 blob a.yml b1")
+		forbidContents(t, mux, "a.yml")
+		if _, err := c.GetFile(ctx, "a.yml", "main"); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("at an intermediate directory", func(t *testing.T) {
+		c, mux := testServer(t)
+		serveCommit(t, mux, "main", "c0")
+		serveTree(t, mux, "c0", "040000 tree top t1")
+		serveTree(t, mux, "t1", "120000 blob dir b1")
+		forbidContents(t, mux, "top/dir/a.yml")
+		if _, err := c.GetFile(ctx, "top/dir/a.yml", "main"); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestGithubClient_GetFileLookupErrorsFailClosed(t *testing.T) {
+	t.Run("ref lookup", func(t *testing.T) {
+		c, mux := testServer(t)
+		mux.HandleFunc("GET /repos/o/r/commits/main", replyWith(500, `{"message":"boom"}`))
+		forbidContents(t, mux, "a.yml")
+		if _, err := c.GetFile(ctx, "a.yml", "main"); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("empty ref answer", func(t *testing.T) {
+		c, mux := testServer(t)
+		serveCommit(t, mux, "main", "")
+		forbidContents(t, mux, "a.yml")
+		if _, err := c.GetFile(ctx, "a.yml", "main"); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("root tree", func(t *testing.T) {
+		c, mux := testServer(t)
+		serveCommit(t, mux, "main", "c0")
+		mux.HandleFunc("GET /repos/o/r/git/trees/c0", replyWith(500, `{"message":"boom"}`))
+		forbidContents(t, mux, "a.yml")
+		if _, err := c.GetFile(ctx, "a.yml", "main"); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("subtree", func(t *testing.T) {
+		c, mux := testServer(t)
+		serveCommit(t, mux, "main", "c0")
+		serveTree(t, mux, "c0", "040000 tree dir t1")
+		mux.HandleFunc("GET /repos/o/r/git/trees/t1", replyWith(403, `{"message":"no"}`))
+		forbidContents(t, mux, "dir/a.yml")
+		if _, err := c.GetFile(ctx, "dir/a.yml", "main"); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("truncated tree without the entry is not a missing file", func(t *testing.T) {
+		c, mux := testServer(t)
+		serveCommit(t, mux, "main", "c0")
+		mux.HandleFunc("GET /repos/o/r/git/trees/c0", replyWith(200, `{"sha":"c0","truncated":true,"tree":[]}`))
+		forbidContents(t, mux, "a.yml")
+		if _, err := c.GetFile(ctx, "a.yml", "main"); err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }
 
 func TestGithubClient_GetFileRejectsNonFiles(t *testing.T) {
@@ -573,6 +706,8 @@ func TestGithubClient_GetFileRejectsNonFiles(t *testing.T) {
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			c, mux := testServer(t)
+			serveCommit(t, mux, "main", "c0")
+			serveTree(t, mux, "c0", "100644 blob p b1")
 			mux.HandleFunc("GET /repos/o/r/contents/p", replyWith(200, body))
 			if _, err := c.GetFile(ctx, "p", "main"); err == nil {
 				t.Fatal("expected error")

@@ -333,9 +333,21 @@ func (c *githubClient) ListPRFiles(ctx context.Context, n int) ([]plan.ChangedFi
 	return out, nil
 }
 
+// GetFile resolves ref to one commit, so that the symlink walk and the read see
+// the same tree even if a branch moves between them.
 func (c *githubClient) GetFile(ctx context.Context, path, ref string) ([]byte, error) {
 	op := fmt.Sprintf("read %s at %s", path, ref)
-	f, _, _, err := c.gh.Repositories.GetContents(ctx, c.owner, c.repo, path, &github.RepositoryContentGetOptions{Ref: ref})
+	commit, _, err := c.gh.Repositories.GetCommitSHA1(ctx, c.owner, c.repo, ref, "")
+	if err != nil {
+		return nil, wrap(op, err)
+	}
+	if commit = strings.TrimSpace(commit); commit == "" {
+		return nil, fmt.Errorf("gh: %s: GitHub returned no commit for the ref", op)
+	}
+	if err := c.rejectSymlinks(ctx, op, path, commit); err != nil {
+		return nil, err
+	}
+	f, _, _, err := c.gh.Repositories.GetContents(ctx, c.owner, c.repo, path, &github.RepositoryContentGetOptions{Ref: commit})
 	if err != nil {
 		return nil, wrap(op, err)
 	}
@@ -347,6 +359,39 @@ func (c *githubClient) GetFile(ctx context.Context, path, ref string) ([]byte, e
 		return nil, fmt.Errorf("gh: %s: %w", op, err)
 	}
 	return []byte(content), nil
+}
+
+// rejectSymlinks walks path one tree at a time from commit's root. It returns
+// ErrSymlink at the first symlink and ErrNotFound if a component doesn't exist.
+func (c *githubClient) rejectSymlinks(ctx context.Context, op, path, commit string) error {
+	const symlinkMode = "120000"
+	sha := commit
+	parts := strings.Split(path, "/")
+	for i, name := range parts {
+		tree, _, err := c.gh.Git.GetTree(ctx, c.owner, c.repo, sha, false)
+		if err != nil {
+			return wrap(op, err)
+		}
+		at := slices.IndexFunc(tree.Entries, func(e *github.TreeEntry) bool { return e.GetPath() == name })
+		if at < 0 {
+			if tree.GetTruncated() {
+				return fmt.Errorf("gh: %s: the listing of %q is truncated, so its symlinks can't be ruled out", op, strings.Join(parts[:i], "/"))
+			}
+			return fmt.Errorf("gh: %s: %w", op, ErrNotFound)
+		}
+		entry := tree.Entries[at]
+		if entry.GetMode() == symlinkMode {
+			return fmt.Errorf("gh: %s: %w: %s", op, ErrSymlink, strings.Join(parts[:i+1], "/"))
+		}
+		if i == len(parts)-1 {
+			return nil
+		}
+		if entry.GetType() != "tree" {
+			return fmt.Errorf("gh: %s: %w", op, ErrNotFound)
+		}
+		sha = entry.GetSHA()
+	}
+	return nil
 }
 
 func (c *githubClient) LastCommitForPath(ctx context.Context, path, ref string) (string, error) {

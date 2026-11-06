@@ -142,7 +142,7 @@ func runSessionCommand(ctx context.Context, dir, command string, stdio Stdio) er
 // it is saved beside the plan path, so it survives without replacing a good plan.
 func keepPlan(primary, worktree string, n int, cmdFailed bool, out io.Writer) error {
 	target := plan.Path(n)
-	data, err := readPlanFile(worktree, target)
+	data, err := gitx.Repo{Dir: worktree}.ReadRegularFile(target)
 	if errors.Is(err, fs.ErrNotExist) {
 		if cmdFailed {
 			return nil // the command's failure already explains it
@@ -166,33 +166,6 @@ func keepPlan(primary, worktree string, n int, cmdFailed bool, out io.Writer) er
 	}
 	fmt.Fprintf(out, "Plan saved to %s. Check it with `gitloop plan validate %s`, then run `gitloop decision resolve %d`.\n", target, target, n)
 	return nil
-}
-
-// readPlanFile reads the regular file at the slash-separated rel under dir. It
-// rejects a symlink at any level, since an agent could otherwise point the plan
-// at something outside dir and have gitloop read it. A missing file returns an
-// error matching fs.ErrNotExist.
-func readPlanFile(dir, rel string) ([]byte, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	parts := strings.Split(rel, "/")
-	for i := range parts {
-		p := strings.Join(parts[:i+1], "/")
-		fi, err := root.Lstat(p)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", rel, err)
-		}
-		if i < len(parts)-1 && !fi.IsDir() {
-			return nil, fmt.Errorf("%s: %s is not a directory", rel, p)
-		}
-		if i == len(parts)-1 && !fi.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s is not a regular file", rel)
-		}
-	}
-	return root.ReadFile(rel)
 }
 
 // writeFileInRoot atomically writes the slash-separated rel under dir, creating

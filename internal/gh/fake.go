@@ -32,6 +32,7 @@ type Fake struct {
 	refs      map[string]string
 	labels    map[string]bool
 	files     map[refPath][]byte
+	symlinks  map[refPath]bool
 	commits   map[refPath]string
 	commitPRs map[string]int
 	teams     map[string]map[string]bool
@@ -62,6 +63,7 @@ func NewFake() *Fake {
 		refs:      map[string]string{},
 		labels:    map[string]bool{},
 		files:     map[refPath][]byte{},
+		symlinks:  map[refPath]bool{},
 		commits:   map[refPath]string{},
 		commitPRs: map[string]int{},
 		teams:     map[string]map[string]bool{},
@@ -145,6 +147,14 @@ func (f *Fake) SetFile(ref, path string, content []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.files[refPath{ref, path}] = slices.Clone(content)
+}
+
+// SetSymlink makes path a symlink at exactly this ref string, so GetFile returns
+// ErrSymlink for it and for anything under it.
+func (f *Fake) SetSymlink(ref, path string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.symlinks[refPath{ref, path}] = true
 }
 
 // SetLastCommit seeds what LastCommitForPath returns for path at exactly this ref string.
@@ -545,6 +555,12 @@ func (f *Fake) GetFile(ctx context.Context, path, ref string) ([]byte, error) {
 	defer f.mu.Unlock()
 	if err := f.enter(ctx, "GetFile"); err != nil {
 		return nil, err
+	}
+	parts := strings.Split(path, "/")
+	for i := range parts {
+		if prefix := strings.Join(parts[:i+1], "/"); f.symlinks[refPath{ref, prefix}] {
+			return nil, fmt.Errorf("gh.Fake: read %s at %s: %w: %s", path, ref, ErrSymlink, prefix)
+		}
 	}
 	content, ok := f.files[refPath{ref, path}]
 	if !ok {

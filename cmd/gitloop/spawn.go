@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,10 @@ import (
 	"github.com/IlanEiland1/gitloop/internal/spawn"
 )
 
-const plansDir = ".gitloop/plans"
+const (
+	plansDir       = ".gitloop/plans"
+	repoConfigFile = ".gitloop/config.yml"
+)
 
 func newSpawnCmd() *cobra.Command {
 	var since string
@@ -42,7 +44,7 @@ func runSpawn(ctx context.Context, cmd *cobra.Command, since string) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(checkout.Dir, ".gitloop", "config.yml"))
+	data, err := checkout.ReadRegularFile(repoConfigFile)
 	if err != nil {
 		return fmt.Errorf("read repo config: %w", err)
 	}
@@ -65,7 +67,7 @@ func runSpawn(ctx context.Context, cmd *cobra.Command, since string) error {
 
 	var errs []error
 	for _, file := range files {
-		content, err := os.ReadFile(filepath.Join(checkout.Dir, file))
+		content, err := checkout.ReadRegularFile(file)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // deleted in the range
 		}
