@@ -114,7 +114,7 @@ spawned_tasks:
     merge: review
 ```
 
-A task whose dependency was dismissed is blocked, with a comment naming it.
+A task waits for its dependencies, and one whose dependency was dismissed is blocked, with a comment naming it. A delegated decision can't be claimed until its dependencies are complete, and if one was dismissed the claim is refused until a human decides what to do.
 
 Other corrections to the spec: `claude --prompt-file` doesn't exist, so use the `exec_command` above; and task branches always have a slug, as in `gitloop/d42/t108-create-schema`.
 
@@ -169,7 +169,6 @@ Not in this MVP:
 
 **Plans and dependencies**
 
-- `depends_on` on a delegated decision is recorded but not enforced: that decision can be claimed before its dependencies finish. It works on tasks.
 - `start`, `claim` and `resolve` read the repo config from your checkout, so pull after a domain is added, or they can refuse it as unknown.
 
 **Assumptions at review**

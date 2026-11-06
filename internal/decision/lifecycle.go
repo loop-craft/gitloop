@@ -3,6 +3,7 @@
 package decision
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,8 +72,9 @@ func isAssignee(iss gh.Issue, login string) bool {
 	return slices.ContainsFunc(iss.Assignees, func(a string) bool { return strings.EqualFold(a, login) })
 }
 
-// Claim lets a member of the decision's domain take it. Only one claimant wins;
-// the loser gets an error naming the holder.
+// Claim lets a member of the decision's domain take it, once the dependencies a
+// delegated decision lists are complete. Only one claimant wins; the loser gets an
+// error naming the holder.
 func Claim(ctx context.Context, c gh.Client, repo *config.Repo, n int, login string) error {
 	iss, err := getDecision(ctx, c, n)
 	if err != nil {
@@ -96,6 +98,9 @@ func Claim(ctx context.Context, c gh.Client, repo *config.Repo, n int, login str
 	if !member {
 		return fmt.Errorf("%s is not a member of domain %q", login, domain)
 	}
+	if err := checkDependencies(ctx, c, iss); err != nil {
+		return err
+	}
 	won, err := state.Claim(ctx, c, claimKind, n, repo.BaseBranch, login)
 	if err != nil {
 		return err
@@ -112,6 +117,58 @@ func Claim(ctx context.Context, c gh.Client, repo *config.Repo, n int, login str
 		return fmt.Errorf("label decision #%d: %w", n, err)
 	}
 	return nil
+}
+
+// checkDependencies refuses a delegated decision whose depends_on isn't complete.
+// Each key resolves among the issues spawned from the same parent, as the runner
+// does for tasks: the oldest match, and only with its type label, because anyone can
+// open an issue with a metadata block and close it, but only triagers can label it.
+// A dismissed dependency outranks an open one, since waiting would never end.
+func checkDependencies(ctx context.Context, c gh.Client, iss gh.Issue) error {
+	meta, ok := state.ParseMeta(iss.Body)
+	if !ok || len(meta.DependsOn) == 0 {
+		return nil
+	}
+	decisions, err := c.ListIssues(ctx, []string{state.LabelDecision}, "all")
+	if err != nil {
+		return fmt.Errorf("check dependencies of decision #%d: %w", iss.Number, err)
+	}
+	tasks, err := c.ListIssues(ctx, []string{state.LabelTask}, "all")
+	if err != nil {
+		return fmt.Errorf("check dependencies of decision #%d: %w", iss.Number, err)
+	}
+	var unmet error
+	for _, key := range meta.DependsOn {
+		dep, found := findSibling(meta.Parent, key, tasks, decisions)
+		switch {
+		case !found:
+			unmet = cmp.Or(unmet, fmt.Errorf("decision #%d can't be claimed yet: dependency %q has no issue from decision #%d", iss.Number, key, meta.Parent))
+		case dep.State == "closed" && dep.StateReason == "completed":
+		case dep.State == "closed" && dep.StateReason == "not_planned", slices.Contains(dep.Labels, state.StatusDismissed):
+			return fmt.Errorf("decision #%d can't be claimed: dependency %q (#%d) was dismissed, so a human must decide whether this decision still stands", iss.Number, key, dep.Number)
+		case dep.State == "closed":
+			unmet = cmp.Or(unmet, fmt.Errorf("decision #%d can't be claimed yet: dependency %q (#%d) was closed without being completed (reason: %q)", iss.Number, key, dep.Number, dep.StateReason))
+		default:
+			unmet = cmp.Or(unmet, fmt.Errorf("decision #%d can't be claimed yet: dependency %q (#%d) is still open", iss.Number, key, dep.Number))
+		}
+	}
+	return unmet
+}
+
+// findSibling returns the oldest task or delegated decision spawned from parent
+// with this key.
+func findSibling(parent int, key string, tasks, decisions []gh.Issue) (gh.Issue, bool) {
+	for _, iss := range tasks {
+		if m, ok := state.ParseMeta(iss.Body); ok && m.Key == key && m.Decision == parent {
+			return iss, true
+		}
+	}
+	for _, iss := range decisions {
+		if m, ok := state.ParseMeta(iss.Body); ok && m.Key == key && m.Parent == parent {
+			return iss, true
+		}
+	}
+	return gh.Issue{}, false
 }
 
 // ReleaseDecision gives a claimed decision back. Only the assignee may do it.

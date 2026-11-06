@@ -2,6 +2,7 @@ package decision
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -103,6 +104,196 @@ func TestClaim_TeamLookupFailureIsError(t *testing.T) {
 	n, _ := New(ctx, f, "frontend", "UI", "c")
 	if err := Claim(ctx, f, repo, n, "alice"); err == nil {
 		t.Fatal("want error when team unreadable")
+	}
+}
+
+// delegatedSet is a parent decision's plan as spawn leaves it: the delegated
+// decision under test, which depends on the given keys, in domain backend.
+func delegatedSet(t *testing.T, f *gh.Fake, parent int, deps ...string) int {
+	t.Helper()
+	iss, err := f.CreateIssue(ctx, gh.NewIssue{
+		Title:  "Delegated",
+		Body:   state.RenderBody("delegated", state.Meta{Kind: "decision", Parent: parent, Key: "under-test", DependsOn: deps}),
+		Labels: []string{state.LabelDecision, "domain:backend", state.StatusOpen},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iss.Number
+}
+
+func addDelegatedDep(t *testing.T, f *gh.Fake, parent int, key string) int {
+	t.Helper()
+	iss, err := f.CreateIssue(ctx, gh.NewIssue{
+		Title:  "Decide " + key,
+		Body:   state.RenderBody("delegated", state.Meta{Kind: "decision", Parent: parent, Key: key}),
+		Labels: []string{state.LabelDecision, "domain:backend", state.StatusOpen},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iss.Number
+}
+
+func addTaskDep(t *testing.T, f *gh.Fake, parent int, key string) int {
+	t.Helper()
+	iss, err := f.CreateIssue(ctx, gh.NewIssue{
+		Title:  "Do " + key,
+		Body:   state.RenderBody("task", state.Meta{Kind: "task", Decision: parent, Key: key}),
+		Labels: []string{state.LabelTask, "domain:backend", state.StatusReady},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iss.Number
+}
+
+func assertNotClaimed(t *testing.T, f *gh.Fake, n int) {
+	t.Helper()
+	if f.HasRef(state.ClaimRef("decision", n)) {
+		t.Error("a refused claim left its ref")
+	}
+	iss := issue(t, f, n)
+	if len(iss.Assignees) != 0 {
+		t.Errorf("a refused claim left assignees %v", iss.Assignees)
+	}
+	if !slices.Contains(iss.Labels, state.StatusOpen) {
+		t.Errorf("a refused claim changed the labels to %v", iss.Labels)
+	}
+}
+
+func TestClaim_MetDependencies(t *testing.T) {
+	f, repo, parent := fixture(t)
+	first := addDelegatedDep(t, f, parent, "first")
+	second := addTaskDep(t, f, parent, "second")
+	n := delegatedSet(t, f, parent, "first", "second")
+	for _, dep := range []int{first, second} {
+		if err := f.CloseIssue(ctx, dep, "completed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Claim(ctx, f, repo, n, "alice"); err != nil {
+		t.Fatalf("every dependency is complete: %v", err)
+	}
+}
+
+func TestClaim_UnmetDependencies(t *testing.T) {
+	cases := map[string]struct {
+		seed func(t *testing.T, f *gh.Fake, parent int)
+		want []string
+	}{
+		"open delegated decision": {
+			func(t *testing.T, f *gh.Fake, parent int) { addDelegatedDep(t, f, parent, "dep") },
+			[]string{`"dep"`, "open"},
+		},
+		"open task": {
+			func(t *testing.T, f *gh.Fake, parent int) { addTaskDep(t, f, parent, "dep") },
+			[]string{`"dep"`, "open"},
+		},
+		"key with no issue": {
+			func(*testing.T, *gh.Fake, int) {},
+			[]string{`"dep"`, "no issue"},
+		},
+		"same key under another parent": {
+			func(t *testing.T, f *gh.Fake, parent int) {
+				other := addDelegatedDep(t, f, parent+1000, "dep")
+				if err := f.CloseIssue(ctx, other, "completed"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			[]string{`"dep"`, "no issue"},
+		},
+		"closed without completing": {
+			func(t *testing.T, f *gh.Fake, parent int) {
+				dep := addDelegatedDep(t, f, parent, "dep")
+				if err := f.CloseIssue(ctx, dep, "completed"); err != nil {
+					t.Fatal(err)
+				}
+				// A close reason gitloop doesn't know, which GitHub may add.
+				f.SetStateReason(dep, "duplicate")
+			},
+			[]string{`"dep"`, "duplicate"},
+		},
+		"issue without the type label": {
+			func(t *testing.T, f *gh.Fake, parent int) {
+				iss, err := f.CreateIssue(ctx, gh.NewIssue{Title: "Anyone can open this", Body: state.RenderBody("x", state.Meta{Parent: parent, Key: "dep"})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.CloseIssue(ctx, iss.Number, "completed"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			[]string{`"dep"`, "no issue"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, repo, parent := fixture(t)
+			tc.seed(t, f, parent)
+			n := delegatedSet(t, f, parent, "dep")
+			err := Claim(ctx, f, repo, n, "alice")
+			if err == nil {
+				t.Fatal("want a refusal")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %s", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "dismissed") {
+				t.Errorf("error %q calls an unmet dependency dismissed", err)
+			}
+			assertNotClaimed(t, f, n)
+		})
+	}
+}
+
+func TestClaim_DismissedDependencyNeedsAHuman(t *testing.T) {
+	f, repo, parent := fixture(t)
+	dismissed := addDelegatedDep(t, f, parent, "dismissed-dep")
+	addDelegatedDep(t, f, parent, "open-dep")
+	if err := Claim(ctx, f, repo, dismissed, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Dismiss(ctx, f, dismissed, "bob", "not needed"); err != nil {
+		t.Fatal(err)
+	}
+	// Listed after the open one: being dismissed outranks being open, as a wait
+	// would never end.
+	n := delegatedSet(t, f, parent, "open-dep", "dismissed-dep")
+	err := Claim(ctx, f, repo, n, "alice")
+	if err == nil {
+		t.Fatal("want a refusal")
+	}
+	for _, want := range []string{`"dismissed-dep"`, "dismissed", "human"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %s", err, want)
+		}
+	}
+	assertNotClaimed(t, f, n)
+}
+
+func TestClaim_DependencyLookupFailureIsReturned(t *testing.T) {
+	f, repo, parent := fixture(t)
+	dep := addDelegatedDep(t, f, parent, "dep")
+	if err := f.CloseIssue(ctx, dep, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	n := delegatedSet(t, f, parent, "dep")
+	f.FailOn("ListIssues", 0, errors.New("502 bad gateway"))
+	err := Claim(ctx, f, repo, n, "alice")
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("got %v, want the API failure", err)
+	}
+	assertNotClaimed(t, f, n)
+}
+
+func TestClaim_NoListingWithoutDependencies(t *testing.T) {
+	f, repo, n := fixture(t)
+	f.FailOn("ListIssues", 0, errors.New("must not be called"))
+	if err := Claim(ctx, f, repo, n, "alice"); err != nil {
+		t.Fatalf("a decision with no dependencies has nothing to look up: %v", err)
 	}
 }
 

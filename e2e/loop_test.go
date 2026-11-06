@@ -1062,6 +1062,58 @@ spawned_tasks:
 	l.mergeAfterAudit(l.taskPR(n, task).Number, audit.KindTask)
 }
 
+// TestFullLoop_DelegatedDecisionDependsOn runs depends_on on a delegated decision
+// through spawn's real issue bodies: claiming it waits for the sibling it names.
+func TestFullLoop_DelegatedDecisionDependsOn(t *testing.T) {
+	l := newLoop(t)
+	n, err := decision.New(ctx, l.hub, "product", "Storage", "Which engine, then which schema?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.deliberate(l.alice, n, fmt.Sprintf(`version: "1.0"
+decision_id: %d
+domain: product
+status: resolved
+delegated_decisions:
+  - key: engine
+    domain: backend
+    title: Pick the engine
+  - key: schema
+    domain: backend
+    title: Pick the schema
+    depends_on: [engine]
+`, n))
+	before := l.mergeAfterAudit(l.resolve(l.alice, n).Number, audit.KindPlan)
+	if _, err := l.ciSpawn(before); err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	engine := l.spawned(state.LabelDecision, n, "engine").Number
+	schema := l.spawned(state.LabelDecision, n, "schema").Number
+	repo := l.repo(l.erin)
+
+	err = decision.Claim(ctx, l.hub, repo, schema, "erin")
+	if err == nil || !strings.Contains(err.Error(), `"engine"`) {
+		t.Fatalf("claim while the dependency is open: %v", err)
+	}
+	if l.hub.HasRef(state.ClaimRef("decision", schema)) {
+		t.Error("the refused claim left a ref")
+	}
+
+	if err := decision.Claim(ctx, l.hub, repo, engine, "erin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := decision.Dismiss(ctx, l.hub, engine, "erin", "Keep what we have."); err != nil {
+		t.Fatal(err)
+	}
+	err = decision.Claim(ctx, l.hub, repo, schema, "erin")
+	if err == nil || !strings.Contains(err.Error(), "dismissed") {
+		t.Fatalf("claim after the dependency was dismissed: %v", err)
+	}
+	if l.hub.HasRef(state.ClaimRef("decision", schema)) {
+		t.Error("the refused claim left a ref")
+	}
+}
+
 // push commits files to branch in a clone of its own, and pushes it, as a person
 // with write access can. Each file maps to its content.
 func (l *loop) push(branch string, files map[string]string) {

@@ -200,6 +200,18 @@ func (f *Fake) SetPRFiles(n int, files []plan.ChangedFile) {
 	f.prFiles[n] = slices.Clone(files)
 }
 
+// SetStateReason overrides the close reason of issue n, which must exist, for a
+// reason CloseIssue doesn't accept but GitHub can report.
+func (f *Fake) SetStateReason(n int, reason string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	iss, ok := f.issues[n]
+	if !ok {
+		panic(fmt.Sprintf("gh.Fake.SetStateReason: no issue #%d", n))
+	}
+	iss.StateReason = reason
+}
+
 // SetPRAuthor overrides the recorded author of PR n, which must exist.
 func (f *Fake) SetPRAuthor(n int, login string) {
 	f.mu.Lock()
