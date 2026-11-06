@@ -50,11 +50,9 @@ func runSpawn(ctx context.Context, cmd *cobra.Command, since string) error {
 	if err != nil {
 		return err
 	}
-	slug := os.Getenv("GITHUB_REPOSITORY")
-	if slug == "" {
-		if slug, err = originSlug(ctx); err != nil {
-			return err
-		}
+	slug, err := ciRepoSlug(ctx)
+	if err != nil {
+		return err
 	}
 	client, err := gh.New(ctx, slug)
 	if err != nil {

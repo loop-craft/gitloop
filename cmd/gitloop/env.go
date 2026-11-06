@@ -53,6 +53,15 @@ func originSlug(ctx context.Context) (string, error) {
 	return parseRemoteSlug(string(out))
 }
 
+// ciRepoSlug returns the repository a CI command acts on: GITHUB_REPOSITORY in
+// Actions, otherwise the origin remote.
+func ciRepoSlug(ctx context.Context) (string, error) {
+	if slug := os.Getenv("GITHUB_REPOSITORY"); slug != "" {
+		return slug, nil
+	}
+	return originSlug(ctx)
+}
+
 func loadEnv(ctx context.Context) (*cliEnv, error) {
 	slug, err := originSlug(ctx)
 	if err != nil {
