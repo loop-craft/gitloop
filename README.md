@@ -28,6 +28,8 @@ gitloop init --version v1.2.3
 
 `--version` is what CI installs with `go install`, so **it needs a published tag** (or a commit hash on the remote). `latest` and branch names are refused, since they could change what CI runs without a review.
 
+The workflow's `go install` fetches gitloop through the public Go module proxy, so the gitloop module must be public. If it's private, the workflow needs `GOPRIVATE` and a token that can read it.
+
 Then:
 
 1. In `.gitloop/config.yml`, give each domain `users: [...]` or `team: org/slug`. Team domains need a `GITLOOP_ORG_TOKEN` repository secret, because the default token can't read team membership. Run `gitloop init` again with the same `--version` after adding domains, so that their labels exist.
@@ -68,7 +70,7 @@ Run commands from the repository root. An issue argument is `42` or a quoted `'#
 
 Other commands: `decision list [--domain d]`, `decision release 42`, `decision dismiss 42 --reason "..."`, `plan validate <file>`, `task list`, `task release 108`.
 
-`resolve` removes the plan from your checkout once the branch is confirmed to hold it and the PR is open, and prints that it did, so that `git pull` works after the merge. Running it again with no local copy reports the open PR. To change the plan, run `decision session` again and resolve: the same PR updates.
+`resolve` removes the plan from your checkout once the branch is confirmed to hold it and the PR is open, and prints that it did, so that `git pull` works after the merge. Running it again with no local copy reports the open PR. To change the plan, run `decision session` again and resolve: the same PR updates. If another lead's PR is still open from the plan branch, as after a release and a new claim, `resolve` pushes nothing and asks you to close that PR first: it can't pass the audit once its author isn't an assignee.
 
 A blocked or failed task stays blocked, with a comment saying why, until someone runs `gitloop task release`. In `gitloop start`, the first interrupt stops claiming and waits for running tasks; the second cancels them and returns them to the pool.
 
@@ -116,7 +118,7 @@ spawned_tasks:
 
 A task waits for its dependencies, and one whose dependency was dismissed is blocked, with a comment naming it. A delegated decision can't be claimed until its dependencies are complete, and if one was dismissed the claim is refused until a human decides what to do.
 
-Other corrections to the spec: `claude --prompt-file` doesn't exist, so use the `exec_command` above; and task branches always have a slug, as in `gitloop/d42/t108-create-schema`.
+Other corrections to the spec: `claude --prompt-file` doesn't exist, so use the `exec_command` above; and task branches carry a slug of the title where there is one, as in `gitloop/d42/t108-create-schema`, but a title with no `[a-z0-9]` gives just `gitloop/d42/t108`.
 
 ## Security model
 
@@ -126,11 +128,13 @@ Other corrections to the spec: `claude --prompt-file` doesn't exist, so use the 
 
 - **Lineage:** the PR traces to a real decision or a task in a merged plan.
 - **Authority:** a plan PR's author is an assignee of the decision and a member of its domain. A task's plan must have merged through its plan branch, from such a member.
-- **Boundary:** a task PR stays inside `allowed_paths`, and a plan PR changes only its plan file.
+- **Boundary:** a task PR stays inside `allowed_paths` and never touches `.gitloop/` or `.github/workflows/`, and a plan PR changes only its plan file.
 
 The audit only protects you if it is a required check.
 
 **Any other branch skips the audit and gets a green check.** A PR whose head isn't under `gitloop/` is skipped and passes, whatever it changes. An agent with your credentials can push out-of-bounds work to `feature-x` and get a green `gitloop/audit`, including changes to `.gitloop/config.yml`, which decides who holds authority, or to `.github/workflows/`. Require human review or code owners on non-gitloop PRs and on `.gitloop/` and `.github/`.
+
+Task PRs can't make those changes: `.gitloop/**` and `.github/workflows/**` are refused by the runner and the audit, whatever `allowed_paths` says, even with `merge: auto`. So a legitimate change to them needs an ordinary PR with human review, which is the path that skips the audit.
 
 One thing still holds: spawn's provenance check refuses a plan merged from any branch but its plan branch, and creates nothing. If such a merge changes a plan whose tasks already exist, those tasks' PRs fail the audit's Authority check.
 
@@ -154,7 +158,7 @@ Not in this MVP:
 - Not yet run against real GitHub. `refs/gitloop/claims/*` acceptance, the workflow, and the Trees-based symlink walk are unverified.
 - A PR can likely add a workflow with a job named `gitloop/audit` that reports a passing check of the same name on the same commit (recalled GitHub behaviour, untested). Mitigate with code owners and required reviews on `.github/`, credentials without the `workflow` scope, or an org ruleset's required workflow.
 - From memory of GitHub's concurrency (unverified), three or more plan merges in quick succession can drop a pending spawn run, so a plan silently doesn't spawn. Recover by running `gitloop spawn` with no `--changed-since`.
-- From memory (unverified), GitHub only honours `Closes #N` on PRs into the default branch. With any other `base_branch`, merged tasks would stay open and their dependents would wait.
+- **`base_branch` must be the repository's default branch.** Nothing enforces this. By GitHub's documentation, `Closes #N` only closes issues on merges into the default branch, so merged tasks would stay open and their dependents would wait. Also by its documentation, `GET /repos/{o}/{r}/commits/{sha}/pulls`, which provenance uses to find a plan's merged PR, returns only open PRs for a commit not on the default branch, so provenance would find nothing. Both behaviours come from documentation and are on the list to check in the first live run.
 
 **Runner**
 
@@ -167,7 +171,7 @@ Not in this MVP:
 **Boundaries and exposure**
 
 - A PR whose head isn't under `gitloop/` skips the audit and gets a green `gitloop/audit`, whatever it changes, including `.gitloop/config.yml` and `.github/workflows/`. Require human review or code owners on non-gitloop PRs and on `.gitloop/` and `.github/`. Spawn's provenance check still refuses a plan merged from another branch.
-- `allowed_paths: **` lets a task change `.gitloop/config.yml` and `.github/workflows/`. The audit and the runner always refuse `.gitloop/plans/`. The runner also refuses `.gitloop/context.md`, but the audit doesn't check that path.
+- The audit and the runner always refuse `.gitloop/**` and `.github/workflows/**` in a task, for both sides of a rename, even under `allowed_paths: **`. Changes there need an ordinary PR with human review. The rest of `.github/`, such as `CODEOWNERS`, is still governed by `allowed_paths` alone, so `**` reaches it.
 - A net-diff boundary check means intermediate commits can carry out-of-bounds content into pushed history.
 - Failure comments post the agent's output unfiltered to the issue; don't run on public repos with secrets in the agent's environment.
 - Claim refs aren't deleted after a task closes. Branches or tags an agent creates during a session survive, and are named in a warning.
@@ -181,7 +185,7 @@ Not in this MVP:
 - A lead's plan may spawn tasks in any domain.
 - Each developer belongs to one domain.
 - Failed tasks aren't retried automatically; `gitloop task release` re-queues.
-- Someone with repo write access could edit a task issue's metadata to point at a different task in the same plan.
+- Task issue metadata is trusted to name the task. Anyone with repo write access, which every agent has, can create a new issue with `gitloop:task` and a metadata block naming any task key in any merged plan, and open `gitloop/d<n>/t<new>`. The audit then enforces that task's `allowed_paths`. So the gate's boundary is the widest `allowed_paths` in any merged plan, not the task's own and not just the same plan's.
 
 ## Development
 
