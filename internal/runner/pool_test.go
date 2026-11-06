@@ -804,6 +804,183 @@ func TestRecover_ReleasesOwnOrphans(t *testing.T) {
 	}
 }
 
+// partialLabels edits labels the way the real client does: adding, then removing
+// one label at a time. Its next failures edits stop right after removing failAfter.
+type partialLabels struct {
+	gh.Client
+	mu         sync.Mutex
+	failures   int
+	failAfter  string
+	alwaysFail bool
+}
+
+func (c *partialLabels) EditLabels(ctx context.Context, n int, add, remove []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.alwaysFail && c.failures == 0 {
+		return errors.New("502 restoring labels")
+	}
+	if err := c.Client.EditLabels(ctx, n, add, nil); err != nil {
+		return err
+	}
+	for _, label := range remove {
+		if err := c.Client.EditLabels(ctx, n, nil, []string{label}); err != nil {
+			return err
+		}
+		if c.failures > 0 && label == c.failAfter {
+			c.failures--
+			return errors.New("502 part way through a label edit")
+		}
+	}
+	return nil
+}
+
+func TestTick_PartialLabelFailureRestoresReady(t *testing.T) {
+	pf := newPoolFixture(t)
+	task := pf.addTask("task", "backend")
+	p := pf.newPool(1, false)
+	p.Client = &partialLabels{Client: pf.fake, failures: 1, failAfter: state.StatusReady}
+	if err := p.Tick(context.Background()); err == nil {
+		t.Error("the failed label edit should surface")
+	}
+	p.Wait()
+	pf.assertStatus(task.Number, state.StatusReady)
+	pf.assertUnclaimed(task.Number)
+	pf.assertExecuted(task, 0)
+	if out := pf.out.String(); !strings.Contains(out, fmt.Sprintf("#%d", task.Number)) || !strings.Contains(out, "gitloop task release") {
+		t.Errorf("log lacks the task and the hint:\n%s", out)
+	}
+	tickAndWait(t, p)
+	pf.assertExecuted(task, 1)
+	pf.assertStatus(task.Number, state.StatusPROpen)
+}
+
+// If the labels can't be put back, the task must stay findable: dropping the claim
+// and assignee would leave a status:claimed task no Recover would ever touch.
+func TestTick_FailedLabelRestoreKeepsClaimForRecover(t *testing.T) {
+	pf := newPoolFixture(t)
+	task := pf.addTask("task", "backend")
+	p := pf.newPool(1, false)
+	p.Client = &partialLabels{Client: pf.fake, failures: 1, failAfter: state.StatusReady, alwaysFail: true}
+	if err := p.Tick(context.Background()); err == nil {
+		t.Error("the failed label edit should surface")
+	}
+	p.Wait()
+	pf.assertExecuted(task, 0)
+	pf.assertStatus(task.Number, state.StatusClaimed)
+	if !pf.fake.HasRef(state.ClaimRef("task", task.Number)) || len(pf.issue(task.Number).Assignees) != 1 {
+		t.Errorf("claim dropped: %+v", pf.issue(task.Number))
+	}
+	if !strings.Contains(pf.out.String(), "gitloop task release") {
+		t.Errorf("log lacks the hint:\n%s", pf.out)
+	}
+
+	p.Client = pf.fake
+	if err := p.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pf.assertStatus(task.Number, state.StatusReady)
+	pf.assertUnclaimed(task.Number)
+}
+
+// cancelOnLabel cancels the tick's context as its first label edit begins.
+type cancelOnLabel struct {
+	gh.Client
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnLabel) EditLabels(ctx context.Context, n int, add, remove []string) error {
+	c.cancel()
+	return c.Client.EditLabels(ctx, n, add, remove)
+}
+
+// An interrupt arriving as a won claim is labelled must not tear the label edit.
+func TestTick_InterruptDuringLabelStillFinishes(t *testing.T) {
+	pf := newPoolFixture(t)
+	task := pf.addTask("task", "backend")
+	p := pf.newPool(1, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.Client = &cancelOnLabel{Client: pf.fake, cancel: cancel}
+	if err := p.Tick(ctx); err != nil {
+		t.Errorf("tick: %v", err)
+	}
+	p.Wait()
+	pf.assertExecuted(task, 1)
+	pf.assertStatus(task.Number, state.StatusPROpen)
+}
+
+func TestRecover_RetriesAfterFailedLabel(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*poolFixture, *Pool, gh.Issue) {
+		t.Helper()
+		pf := newPoolFixture(t)
+		task := pf.addTask("task", "backend")
+		if won, err := state.Claim(ctx, pf.fake, "task", task.Number, "main", "alice"); err != nil || !won {
+			t.Fatalf("claim: %v %v", won, err)
+		}
+		if err := pf.fake.EditLabels(ctx, task.Number, []string{state.StatusRunning}, []string{state.StatusReady}); err != nil {
+			t.Fatal(err)
+		}
+		return pf, pf.newPool(1, false), task
+	}
+	t.Run("label edit fails outright", func(t *testing.T) {
+		pf, p, task := setup(t)
+		pf.fake.FailOn("EditLabels", 0, errors.New("502"))
+		if err := p.Recover(ctx); err == nil {
+			t.Error("the failure must be reported")
+		}
+		pf.assertStatus(task.Number, state.StatusRunning)
+		if len(pf.issue(task.Number).Assignees) != 1 {
+			t.Error("the assignee Recover needs was cleared")
+		}
+		pf.fake.ClearFailure("EditLabels")
+		if err := p.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		pf.assertStatus(task.Number, state.StatusReady)
+		pf.assertUnclaimed(task.Number)
+	})
+	t.Run("label edit fails part way", func(t *testing.T) {
+		pf, p, task := setup(t)
+		p.Client = &partialLabels{Client: pf.fake, failures: 1, failAfter: state.StatusClaimed}
+		if err := p.Recover(ctx); err == nil {
+			t.Error("the failure must be reported")
+		}
+		if err := p.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		pf.assertStatus(task.Number, state.StatusReady)
+		pf.assertUnclaimed(task.Number)
+	})
+	t.Run("clearing the assignee fails", func(t *testing.T) {
+		pf, p, task := setup(t)
+		pf.fake.FailOn("SetAssignees", 0, errors.New("502"))
+		if err := p.Recover(ctx); err == nil {
+			t.Error("the failure must be reported")
+		}
+		pf.assertStatus(task.Number, state.StatusReady)
+		pf.fake.ClearFailure("SetAssignees")
+		if err := p.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		pf.assertUnclaimed(task.Number)
+	})
+	t.Run("deleting the ref fails", func(t *testing.T) {
+		pf, p, task := setup(t)
+		pf.fake.FailOn("DeleteRef", 0, errors.New("502"))
+		err := p.Recover(ctx)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("gitloop task release %d", task.Number)) {
+			t.Errorf("err %v, want the release hint", err)
+		}
+		pf.fake.ClearFailure("DeleteRef")
+		if _, err := ReleaseTask(ctx, pf.fake, pf.repo, task.Number); err != nil {
+			t.Fatal(err)
+		}
+		pf.assertUnclaimed(task.Number)
+	})
+}
+
 func TestRecover_SkipsSlotsInUse(t *testing.T) {
 	pf := newPoolFixture(t)
 	pf.addTask("task", "backend")

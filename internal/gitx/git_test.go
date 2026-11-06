@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -937,5 +939,126 @@ func TestPushBranch_MissingLocalBranchIsError(t *testing.T) {
 	r, _ := fixture(t)
 	if err := r.PushBranch(ctx, "no-such-branch"); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+const interruptHelperEnv = "GITX_INTERRUPT_HELPER_DIR"
+
+// TestInterruptHelper is the process TestRun_SurvivesTerminalInterrupt signals. Like
+// gitloop it handles SIGINT itself, and it fails if its git command doesn't complete.
+func TestInterruptHelper(t *testing.T) {
+	dir := os.Getenv(interruptHelperEnv)
+	if dir == "" {
+		t.Skip("only runs as a subprocess")
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt)
+	go func() {
+		<-sigs
+		_ = os.WriteFile(filepath.Join(dir, "signalled"), nil, 0o644)
+	}()
+	if _, err := (Repo{Dir: dir}).Run(context.Background(), "status"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A terminal's ^C goes to the whole foreground process group. A git command must
+// not be in it, or a first interrupt would kill the worker's git mid-task.
+func TestRun_SurvivesTerminalInterrupt(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	mark := func(name string) string { return filepath.Join(dir, name) }
+	wrapper := fmt.Sprintf("#!/bin/sh\ntouch %q\nwhile [ ! -e %q ]; do sleep 0.02; done\ntouch %q\n", mark("started"), mark("release"), mark("done"))
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInterruptHelper$")
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), interruptHelperEnv+"="+dir)
+	cmd.Stdout, cmd.Stderr = &output, &output
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so the signal spares this test
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := cmd.Process.Pid
+	finished := make(chan error, 1)
+	go func() { finished <- cmd.Wait() }()
+	t.Cleanup(func() { // the wrapper may have outlived a failure
+		_ = os.WriteFile(mark("release"), nil, 0o644)
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	})
+	awaitFile := func(name string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			if _, err := os.Stat(mark(name)); err == nil {
+				return
+			}
+			select {
+			case err := <-finished:
+				t.Fatalf("helper ended waiting for %s: %v\n%s", name, err, output.String())
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", name)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+
+	awaitFile("started")
+	if err := syscall.Kill(-pgid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	awaitFile("signalled") // the interrupt really was delivered to the group
+	if err := os.WriteFile(mark("release"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("git didn't survive the interrupt: %v\n%s", err, output.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("helper never finished")
+	}
+	if _, err := os.Stat(mark("done")); err != nil {
+		t.Errorf("git didn't run to completion: %v", err)
+	}
+}
+
+// Detaching must not cost the worker's way of stopping git on a hard stop.
+func TestRun_CancelStillStopsDetachedChild(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	started := filepath.Join(dir, "started")
+	wrapper := fmt.Sprintf("#!/bin/sh\ntouch %q\nexec sleep 60\n", started)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cancelled, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := Repo{Dir: dir}.Run(cancelled, "status")
+		result <- err
+	}()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("wrapper never started")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Error("a cancelled command reported success")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel didn't stop the command")
 	}
 }

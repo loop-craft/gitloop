@@ -273,24 +273,51 @@ func (p *Pool) tryStart(ctx context.Context, iss gh.Issue, all []gh.Issue, slot 
 // task can't go ahead the claim is given back, and nil is returned.
 func (p *Pool) confirmClaim(ctx context.Context, n int) (*gh.Issue, error) {
 	cur, err := p.Client.GetIssue(ctx, n)
-	if err == nil {
-		if cur.State != "open" || !slices.Contains(cur.Labels, state.StatusReady) {
-			return nil, p.giveBack(ctx, n, nil)
-		}
-		err = setOnlyStatus(ctx, p.Client, n, state.StatusClaimed)
-	}
 	if err != nil {
 		return nil, p.giveBack(ctx, n, err)
+	}
+	if cur.State != "open" || !slices.Contains(cur.Labels, state.StatusReady) {
+		return nil, p.giveBack(ctx, n, nil)
+	}
+	if err := p.labelClaimed(ctx, n); err != nil {
+		return nil, err
 	}
 	return &cur, nil
 }
 
+// labelClaimed moves a won task to status:claimed. Editing labels takes several API
+// calls, so it runs under its own context: an interrupt or the tick's deadline
+// must not stop it with status:ready already gone. If it fails anyway, the labels
+// are put back before the claim is given up. If they can't be, the claim stays:
+// Recover finds a task by its assignee, and without one nothing would ever find it.
+func (p *Pool) labelClaimed(ctx context.Context, n int) error {
+	label, cancel := p.cleanupContext(ctx)
+	defer cancel()
+	err := setOnlyStatus(label, p.Client, n, state.StatusClaimed)
+	if err == nil {
+		return nil
+	}
+	p.Logf("[pool] #%d labelling %s failed: %v: if it stays stuck, run `gitloop task release %d`", n, state.StatusClaimed, err, n)
+	restore, cancelRestore := p.cleanupContext(ctx)
+	defer cancelRestore()
+	if restoreErr := setOnlyStatus(restore, p.Client, n, state.StatusReady); restoreErr != nil {
+		return errors.Join(err, fmt.Errorf("restoring %s, so the claim is kept: %w: run `gitloop task release %d`", state.StatusReady, restoreErr, n))
+	}
+	return p.giveBack(ctx, n, err)
+}
+
+func (p *Pool) cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+}
+
 // giveBack releases a claim that never reached a worker, even if ctx is why, since
-// nothing else can release a claim on a task still labelled ready.
+// nothing else can release a claim on a task still labelled ready. A failure is
+// logged as well as returned, since Run drops a tick's errors once interrupted.
 func (p *Pool) giveBack(ctx context.Context, n int, cause error) error {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	cleanup, cancel := p.cleanupContext(ctx)
 	defer cancel()
 	if err := state.Release(cleanup, p.Client, taskKind, n); err != nil {
+		p.Logf("[pool] #%d giving back its claim failed: %v: run `gitloop task release %d`", n, err, n)
 		return errors.Join(cause, fmt.Errorf("%w: run `gitloop task release %d`", err, n))
 	}
 	return cause
@@ -382,14 +409,16 @@ func (p *Pool) returnToPool(n int, note string) error {
 	return nil
 }
 
-// requeue gives up the claim, then makes status:ready the only status label. In
-// that order, because a ready task whose claim survived could never be claimed.
+// requeue makes status:ready the only status label, then gives up the claim. In
+// that order so that a failure or crash at any step before the assignee is cleared
+// leaves a task Recover still finds. After that, a surviving ref has no owner for
+// Recover to go by and stops anyone claiming the task, so only a release can fix it.
 func requeue(ctx context.Context, c gh.Client, n int) error {
-	if err := state.Release(ctx, c, taskKind, n); err != nil {
-		return err
-	}
 	if err := setOnlyStatus(ctx, c, n, state.StatusReady); err != nil {
 		return fmt.Errorf("label #%d ready: %w", n, err)
+	}
+	if err := state.Release(ctx, c, taskKind, n); err != nil {
+		return fmt.Errorf("%w: run `gitloop task release %d`", err, n)
 	}
 	return nil
 }

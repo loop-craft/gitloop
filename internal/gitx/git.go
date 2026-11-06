@@ -39,6 +39,11 @@ type Repo struct {
 // a prompt can never hang a worker. Repository discovery stops at r.Dir: worktrees
 // nest inside the primary checkout, so one whose .git an agent removed would
 // otherwise silently run these commands against the primary.
+//
+// git runs in its own session, so a terminal's ^C, which reaches the whole
+// foreground process group, can't kill it mid-task: whoever called Run decides what
+// an interrupt means, through ctx. Having no controlling terminal also makes an ssh
+// or credential prompt fail cleanly rather than stop on SIGTTIN.
 func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = r.Dir
@@ -50,6 +55,7 @@ func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
 	// blocks every later git command in the tree. WaitDelay is the backstop.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = waitDelay
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// exec.ErrWaitDelay means git itself succeeded and only a child lingered.
 	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		detail := strings.TrimSpace(stderr.String())
