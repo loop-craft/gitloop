@@ -67,7 +67,11 @@ func loadEnv(ctx context.Context) (*cliEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := gitx.Repo{Dir: "."}.ReadRegularFile(repoConfigFile)
+	checkout, err := primaryCheckout(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, err := checkout.ReadRegularFile(repoConfigFile)
 	if err != nil {
 		return nil, fmt.Errorf("read repo config: %w", err)
 	}
