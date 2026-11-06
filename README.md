@@ -61,12 +61,14 @@ Run commands from the repository root. An issue argument is `42` or a quoted `'#
 | Open | `gitloop decision new --domain product --title "..." [--context "..."]` | Opens a decision issue |
 | Claim | `gitloop decision claim 42` | A domain member takes it, atomically |
 | Deliberate | `gitloop decision session 42` | Runs `session_command` in a throwaway worktree. Only `.gitloop/plans/decision-42.yml` is kept |
-| Resolve | `gitloop decision resolve 42` | Pushes the plan alone on `gitloop/d42/plan` and opens a PR |
+| Resolve | `gitloop decision resolve 42` | Pushes the plan alone on `gitloop/d42/plan`, opens a PR, and removes your local copy |
 | Merge | GitHub, once `gitloop/audit` passes | CI runs `gitloop spawn`, which creates the issues and closes the decision |
 | Run | `gitloop start` (`--once` to poll once) | Runs ready tasks in your domain: agent, rebase, boundary check, checks, push, PR |
 | Merge | GitHub, once `gitloop/audit` passes | `Closes #N` completes the task, which releases whatever depends on it |
 
 Other commands: `decision list [--domain d]`, `decision release 42`, `decision dismiss 42 --reason "..."`, `plan validate <file>`, `task list`, `task release 108`.
+
+`resolve` removes the plan from your checkout once the branch is confirmed to hold it and the PR is open, and prints that it did, so that `git pull` works after the merge. Running it again with no local copy reports the open PR. To change the plan, run `decision session` again and resolve: the same PR updates.
 
 A blocked or failed task stays blocked, with a comment saying why, until someone runs `gitloop task release`. In `gitloop start`, the first interrupt stops claiming and waits for running tasks; the second cancels them and returns them to the pool.
 
@@ -168,7 +170,6 @@ Not in this MVP:
 **Plans and dependencies**
 
 - `depends_on` on a delegated decision is recorded but not enforced: that decision can be claimed before its dependencies finish. It works on tasks.
-- `decision session` leaves the plan untracked in your checkout, so `git pull` refuses to overwrite it once the plan has merged. Delete your local copy first.
 - `start`, `claim` and `resolve` read the repo config from your checkout, so pull after a domain is added, or they can refuse it as unknown.
 
 **Assumptions at review**

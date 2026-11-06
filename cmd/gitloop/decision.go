@@ -123,7 +123,7 @@ func newDecisionCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		pr, err := decision.Resolve(cmd.Context(), env.client, git, env.repo, n, env.login)
+		pr, err := decision.Resolve(cmd.Context(), env.client, git, env.repo, n, env.login, cmd.OutOrStdout())
 		if err != nil {
 			return err
 		}

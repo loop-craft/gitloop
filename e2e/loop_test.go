@@ -500,11 +500,15 @@ func (l *loop) deliberate(d *dev, n int, planYAML string) {
 func (l *loop) resolve(d *dev, n int) gh.PR {
 	l.t.Helper()
 	l.hub.SetActor(d.login)
-	number, err := decision.Resolve(ctx, l.hub, d.git, l.repo(d), n, d.login)
+	var out bytes.Buffer
+	number, err := decision.Resolve(ctx, l.hub, d.git, l.repo(d), n, d.login, &out)
 	if err != nil {
 		l.t.Fatal(err)
 	}
 	pr := l.pr(number)
+	if !strings.Contains(out.String(), plan.Branch(n)) || !strings.Contains(out.String(), fmt.Sprintf("#%d", number)) {
+		l.t.Errorf("resolve did not name its branch and PR:\n%s", out.String())
+	}
 	if pr.Author != d.login || pr.Head != plan.Branch(n) || pr.Base != base {
 		l.t.Fatalf("plan PR %+v, want author %s, head %s, base %s", pr, d.login, plan.Branch(n), base)
 	}
@@ -762,6 +766,12 @@ func planMerged(t *testing.T) *loop {
 	before := l.mergeAfterAudit(pr.Number, audit.KindPlan)
 	l.assertOnBase(plan.Path(n), onboardingPlan)
 	l.assertOpen(n) // spawn closes it, after creating the children
+
+	// The lead's checkout must take the merged plan like any other commit.
+	git(t, l.alice.git.Dir, "pull", "-q")
+	if got, err := l.alice.git.ReadRegularFile(plan.Path(n)); err != nil || string(got) != onboardingPlan {
+		t.Errorf("after pulling, the lead's plan is %q, %v", got, err)
+	}
 
 	res, err := l.ciSpawn(before)
 	if err != nil {

@@ -1,7 +1,11 @@
 package decision
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,7 +23,36 @@ func (e *gitEnv) writePlan(t *testing.T, content string) {
 }
 
 func (e *gitEnv) resolve() (int, error) {
-	return Resolve(ctx, e.f, e.primary, e.repo, e.n, "alice")
+	n, _, err := e.resolveOutput()
+	return n, err
+}
+
+func (e *gitEnv) resolveOutput() (int, string, error) {
+	var out bytes.Buffer
+	n, err := Resolve(ctx, e.f, e.primary, e.repo, e.n, "alice", &out)
+	return n, out.String(), err
+}
+
+func (e *gitEnv) localPlan() string {
+	return filepath.Join(e.primary.Dir, filepath.FromSlash(plan.Path(e.n)))
+}
+
+func (e *gitEnv) assertLocalPlanGone(t *testing.T) {
+	t.Helper()
+	if _, err := os.Lstat(e.localPlan()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("local plan copy is still there: %v", err)
+	}
+}
+
+func (e *gitEnv) assertLocalPlanHolds(t *testing.T, want string) {
+	t.Helper()
+	got, err := os.ReadFile(e.localPlan())
+	if err != nil {
+		t.Fatalf("local plan copy: %v", err)
+	}
+	if string(got) != want {
+		t.Errorf("local plan copy %q, want %q", got, want)
+	}
 }
 
 func (e *gitEnv) planBranch() string { return fmt.Sprintf("gitloop/d%d/plan", e.n) }
@@ -45,7 +78,6 @@ func (e *gitEnv) assertNoPR(t *testing.T) {
 
 func TestResolve_PRContainsOnlyPlanFile(t *testing.T) {
 	e := newGitEnv(t)
-	e.writePlan(t, validPlanYAML(e.n, "backend"))
 	// A dirty primary: unstaged edit, staged file, and an untracked file.
 	writeFile(t, e.primary.Dir, "README.md", "local edit\n")
 	writeFile(t, e.primary.Dir, "staged.txt", "staged\n")
@@ -54,6 +86,7 @@ func TestResolve_PRContainsOnlyPlanFile(t *testing.T) {
 	head := runGit(t, e.primary.Dir, "rev-parse", "HEAD")
 	branch := runGit(t, e.primary.Dir, "symbolic-ref", "HEAD")
 	statusBefore := runGit(t, e.primary.Dir, "status", "--porcelain", "-uall")
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
 
 	prN, err := e.resolve()
 	if err != nil {
@@ -84,7 +117,7 @@ func TestResolve_PRContainsOnlyPlanFile(t *testing.T) {
 		t.Errorf("committed plan: %q", got)
 	}
 
-	// The primary checkout is exactly as it was.
+	// The primary checkout is exactly as it was before the session wrote the plan.
 	if got := runGit(t, e.primary.Dir, "rev-parse", "HEAD"); got != head {
 		t.Errorf("HEAD moved to %s", got)
 	}
@@ -209,7 +242,7 @@ func TestResolve_MismatchedDomain(t *testing.T) {
 func TestResolve_RequiresClaimByCaller(t *testing.T) {
 	e := newGitEnv(t)
 	e.writePlan(t, validPlanYAML(e.n, "backend"))
-	if _, err := Resolve(ctx, e.f, e.primary, e.repo, e.n, "bob"); err == nil {
+	if _, err := Resolve(ctx, e.f, e.primary, e.repo, e.n, "bob", io.Discard); err == nil {
 		t.Fatal("want error for non-assignee")
 	}
 	e.assertNoPR(t)
@@ -251,6 +284,8 @@ func TestResolve_RerunReusesExistingPR(t *testing.T) {
 	ref := "refs/heads/" + e.planBranch()
 	tip := runGit(t, e.origin, "rev-parse", ref)
 
+	// The same plan again, as a repeated session would leave it.
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
 	second, err := e.resolve()
 	if err != nil {
 		t.Fatalf("a rerun with no changes must not fail: %v", err)
@@ -261,6 +296,175 @@ func TestResolve_RerunReusesExistingPR(t *testing.T) {
 	if got := runGit(t, e.origin, "rev-parse", ref); got != tip {
 		t.Errorf("unchanged plan moved the branch from %s to %s", tip, got)
 	}
+	e.assertLocalPlanGone(t)
+}
+
+func TestResolve_RemovesLocalCopyAndSaysSo(t *testing.T) {
+	e := newGitEnv(t)
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
+	writeFile(t, e.primary.Dir, ".gitloop/plans/decision-999.yml", "another decision's\n")
+	writeFile(t, e.primary.Dir, plan.Path(e.n)+".failed", "a draft\n")
+
+	pr, out, err := e.resolveOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.assertLocalPlanGone(t)
+	for _, want := range []string{plan.Path(e.n), e.planBranch(), fmt.Sprintf("#%d", pr)} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output does not name %q:\n%s", want, out)
+		}
+	}
+	for _, kept := range []string{".gitloop/plans/decision-999.yml", plan.Path(e.n) + ".failed"} {
+		if _, err := os.Stat(filepath.Join(e.primary.Dir, filepath.FromSlash(kept))); err != nil {
+			t.Errorf("%s must stay: %v", kept, err)
+		}
+	}
+}
+
+func TestResolve_RerunWithoutLocalCopyReportsOpenPR(t *testing.T) {
+	e := newGitEnv(t)
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
+	first, err := e.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/heads/" + e.planBranch()
+	tip := runGit(t, e.origin, "rev-parse", ref)
+
+	second, out, err := e.resolveOutput()
+	if err != nil {
+		t.Fatalf("a rerun with no local copy and an open PR must not fail: %v", err)
+	}
+	if second != first {
+		t.Errorf("PR #%d, want #%d", second, first)
+	}
+	for _, want := range []string{e.planBranch(), fmt.Sprintf("#%d", first)} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output does not name %q:\n%s", want, out)
+		}
+	}
+	if got := runGit(t, e.origin, "rev-parse", ref); got != tip {
+		t.Errorf("branch moved from %s to %s", tip, got)
+	}
+}
+
+func TestResolve_RerunWithoutLocalCopyStillRequiresClaim(t *testing.T) {
+	e := newGitEnv(t)
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
+	if _, err := e.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(ctx, e.f, e.primary, e.repo, e.n, "bob", io.Discard); err == nil {
+		t.Fatal("want error for non-assignee")
+	}
+}
+
+func TestResolve_NoLocalCopyAPIFailureIsReturned(t *testing.T) {
+	e := newGitEnv(t)
+	e.f.FailOn("FindPRByHead", 0, errors.New("502 bad gateway"))
+	_, err := e.resolve()
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("got %v, want the API failure, not a claim that there is no plan", err)
+	}
+}
+
+func TestResolve_KeepsLocalCopyWhenPushFails(t *testing.T) {
+	e := newGitEnv(t)
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
+	writeFile(t, e.origin, "hooks/pre-receive", "#!/bin/sh\nexit 1\n")
+	if err := os.Chmod(filepath.Join(e.origin, "hooks", "pre-receive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.resolve(); err == nil {
+		t.Fatal("want the push failure")
+	}
+	e.assertLocalPlanHolds(t, validPlanYAML(e.n, "backend"))
+}
+
+func TestResolve_KeepsLocalCopyUnlessTheBranchIsConfirmed(t *testing.T) {
+	e := newGitEnv(t)
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
+	// The push succeeds, but what the remote then holds isn't the plan.
+	writeFile(t, e.origin, "hooks/post-receive", fmt.Sprintf("#!/bin/sh\ngit update-ref refs/heads/%s refs/heads/main\n", e.planBranch()))
+	if err := os.Chmod(filepath.Join(e.origin, "hooks", "post-receive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, out, err := e.resolveOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "warning") {
+		t.Errorf("no warning:\n%s", out)
+	}
+	e.assertLocalPlanHolds(t, validPlanYAML(e.n, "backend"))
+}
+
+func TestResolve_RemovalFailureIsAWarning(t *testing.T) {
+	e := newGitEnv(t)
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
+	dir := filepath.Dir(e.localPlan())
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	pr, out, err := e.resolveOutput()
+	if err != nil {
+		t.Fatalf("the PR is open, so this must not fail: %v", err)
+	}
+	if pr == 0 || !strings.Contains(out, "warning") || !strings.Contains(out, plan.Path(e.n)) {
+		t.Errorf("PR #%d, output:\n%s", pr, out)
+	}
+	e.assertLocalPlanHolds(t, validPlanYAML(e.n, "backend"))
+}
+
+func TestRemoveLocalPlan_LeavesAnythingButTheResolvedRegularFile(t *testing.T) {
+	const rel = ".gitloop/plans/decision-1.yml"
+	data := []byte("plan\n")
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(t.TempDir(), "target")
+		if err := os.WriteFile(target, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, ".gitloop", "plans"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeLocalPlan(dir, rel, data); err == nil {
+			t.Error("want an error for a symlink")
+		}
+		if _, err := os.Lstat(link); err != nil {
+			t.Errorf("symlink removed: %v", err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Errorf("target removed: %v", err)
+		}
+	})
+	t.Run("edited since it was read", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, dir, rel, "edited during the push\n")
+		if err := removeLocalPlan(dir, rel, data); err == nil {
+			t.Error("want an error for a changed file")
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel))); string(got) != "edited during the push\n" {
+			t.Errorf("file holds %q", got)
+		}
+	})
+	t.Run("regular file with the resolved content", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, dir, rel, string(data))
+		if err := removeLocalPlan(dir, rel, data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel))); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("file still there: %v", err)
+		}
+	})
 }
 
 func TestResolve_RerunWithChangedPlanUpdatesSamePR(t *testing.T) {
@@ -286,6 +490,7 @@ func TestResolve_RerunWithChangedPlanUpdatesSamePR(t *testing.T) {
 	if got := runGit(t, e.origin, "diff", "--name-only", "refs/heads/main..."+ref); got != plan.Path(e.n) {
 		t.Errorf("origin branch changes %q", got)
 	}
+	e.assertLocalPlanGone(t)
 }
 
 func TestResolve_RerunPushesWhenOriginLostTheBranch(t *testing.T) {
@@ -295,6 +500,7 @@ func TestResolve_RerunPushesWhenOriginLostTheBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	runGit(t, e.origin, "branch", "-D", e.planBranch())
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
 	if _, err := e.resolve(); err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +523,7 @@ func TestResolve_RerunReplacesBranchWithExtraFiles(t *testing.T) {
 	runGit(t, other, "commit", "-q", "-m", "extra")
 	runGit(t, other, "push", "-q", "origin", "HEAD:"+e.planBranch())
 
+	e.writePlan(t, validPlanYAML(e.n, "backend"))
 	if _, err := e.resolve(); err != nil {
 		t.Fatal(err)
 	}
@@ -346,6 +553,8 @@ func TestResolve_RerunAfterFailedPRCreation(t *testing.T) {
 	if _, err := e.resolve(); err == nil {
 		t.Fatal("want the CreatePR failure surfaced")
 	}
+	// With no PR yet, the local copy is the only way to run this again.
+	e.assertLocalPlanHolds(t, validPlanYAML(e.n, "backend"))
 	e.f.ClearFailure("CreatePR")
 	prN, err := e.resolve()
 	if err != nil {
@@ -354,4 +563,5 @@ func TestResolve_RerunAfterFailedPRCreation(t *testing.T) {
 	if pr, err := e.f.FindPRByHead(ctx, e.planBranch()); err != nil || pr == nil || pr.Number != prN {
 		t.Errorf("PR %+v, %v", pr, err)
 	}
+	e.assertLocalPlanGone(t)
 }
