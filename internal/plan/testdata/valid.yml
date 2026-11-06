@@ -1,0 +1,46 @@
+version: "1.0"
+decision_id: 42
+domain: "product"
+title: "Multi-Tenant User Onboarding Flow"
+status: "resolved"
+
+summary: |
+  Implement a 3-step progressive onboarding sequence. The initial route will collect
+  workspace configurations, followed by an asynchronous team invite step.
+
+architectural_contract: "specs/onboarding-contract.json"
+
+delegated_decisions:
+  - key: "onboarding-visual-pattern"
+    domain: "design"
+    title: "Onboarding Visual Pattern: Modal vs Dedicated View"
+    context: "Product approved 3-step flow. Need layout tokens and responsive mobile specs."
+    assigned_team: "design-leads"
+
+  - key: "onboarding-state-storage"
+    domain: "backend"
+    title: "Onboarding State Storage Engine"
+    context: "Determine whether state is held in user session flags or a dedicated onboarding entity."
+    assigned_team: "backend-leads"
+
+spawned_tasks:
+  - key: "onboarding-route-shell"
+    domain: "frontend"
+    title: "Scaffold onboarding route shell and state machine"
+    allowed_paths:
+      - "apps/web/src/routes/onboarding/**"
+      - "packages/ui/src/components/stepper/**"
+    checks:
+      - "pnpm --filter web test"
+    criteria:
+      - "Route /onboarding renders without console errors"
+
+  - key: "onboarding-feature-flag"
+    domain: "devops"
+    title: "Configure feature flag 'enable_new_onboarding' across staging environments"
+    allowed_paths:
+      - "infra/flags/**"
+    checks:
+      - "terraform plan passes with 1 addition"
+    depends_on:
+      - "onboarding-state-storage"

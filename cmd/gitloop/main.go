@@ -1,0 +1,24 @@
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+)
+
+func newRootCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "gitloop",
+		Short:         "GitHub-native decision and task loop",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+}
+
+func main() {
+	if err := newRootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}

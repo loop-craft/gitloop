@@ -1,0 +1,9 @@
+.gitloop/workers/
+.gitloop/sessions/
+.gitloop/context.md
+.superpowers/
+.claude/
+/gitloop
+/bin/
+*.test
+*.out
