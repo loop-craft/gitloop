@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/IlanEiland1/gitloop/internal/plan"
 )
@@ -584,6 +585,127 @@ func TestRebase_NonConflictStopIsErrorAndAborts(t *testing.T) {
 	}
 	if p := git(t, r.Dir, "rev-parse", "--git-path", "rebase-merge"); exists(filepath.Join(r.Dir, p)) {
 		t.Error("rebase still in progress")
+	}
+}
+
+// stallRebaseVia sets two git config values, in the second of which SCRIPT stands
+// for a command that stalls. It returns the file that appears once the stall is
+// reached, which the config must arrange to be mid-rebase.
+func stallRebaseVia(t *testing.T, key1, value1, key2, value2 string) string {
+	t.Helper()
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "reached")
+	script := filepath.Join(dir, "stall.sh")
+	body := "#!/bin/sh\n: > " + marker + "\nexec sleep 3\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", key1)
+	t.Setenv("GIT_CONFIG_VALUE_0", value1)
+	t.Setenv("GIT_CONFIG_KEY_1", key2)
+	t.Setenv("GIT_CONFIG_VALUE_1", strings.ReplaceAll(value2, "SCRIPT", script))
+	return marker
+}
+
+func cancelOnceExists(cancel context.CancelFunc, path string) {
+	go func() {
+		for range 1000 {
+			if exists(path) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+}
+
+func assertNoRebaseLeft(t *testing.T, r Repo, head string) {
+	t.Helper()
+	if p := git(t, r.Dir, "rev-parse", "--git-path", "rebase-merge"); exists(filepath.Join(r.Dir, p)) {
+		t.Error("rebase still in progress")
+	}
+	if got := git(t, r.Dir, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD %s, want %s", got, head)
+	}
+	if got := git(t, r.Dir, "symbolic-ref", "HEAD"); got != "refs/heads/work" {
+		t.Errorf("left on %s", got)
+	}
+	// Untracked files are not compared: a killed merge driver strands its temp files.
+	if got := git(t, r.Dir, "status", "--porcelain", "--untracked-files=no"); got != "" {
+		t.Errorf("tree not clean:\n%s", got)
+	}
+}
+
+func TestRebase_CancelledMidwayStillAborts(t *testing.T) {
+	r, origin := fixture(t)
+	git(t, r.Dir, "checkout", "-q", "-b", "work")
+	head := commit(t, r.Dir, "work.txt", "w\n", "on work")
+	pushUpstreamCommit(t, origin, "up.txt", "u\n")
+	git(t, r.Dir, "fetch", "-q", "origin")
+	// Signing runs mid-rebase, once the rebase state exists.
+	marker := stallRebaseVia(t, "commit.gpgsign", "true", "gpg.program", "SCRIPT")
+
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelOnceExists(cancel, marker)
+	conflict, err := r.Rebase(cctx, "origin/main")
+	if err == nil || conflict {
+		t.Fatalf("a cancelled rebase is an error and no conflict, got %v, %v", conflict, err)
+	}
+	if !exists(marker) {
+		t.Fatal("the rebase never reached the stall")
+	}
+	assertNoRebaseLeft(t, r, head)
+}
+
+func TestRebase_CancelledDuringMergeReleasesIndexLock(t *testing.T) {
+	r, origin := fixture(t)
+	git(t, r.Dir, "checkout", "-q", "-b", "work")
+	// info/attributes, since a tracked file would be absent from the rebase's base.
+	write(t, r.Dir, git(t, r.Dir, "rev-parse", "--git-path", "info/attributes"), "README.md merge=stall\n")
+	head := commit(t, r.Dir, "README.md", "ours\n", "on work")
+	pushUpstreamCommit(t, origin, "README.md", "theirs\n")
+	git(t, r.Dir, "fetch", "-q", "origin")
+	// A merge driver runs while git holds the index lock.
+	marker := stallRebaseVia(t, "merge.stall.name", "stall", "merge.stall.driver", "SCRIPT")
+
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelOnceExists(cancel, marker)
+	conflict, err := r.Rebase(cctx, "origin/main")
+	if err == nil || conflict {
+		t.Fatalf("a cancelled rebase is an error and no conflict, got %v, %v", conflict, err)
+	}
+	if !exists(marker) {
+		t.Fatal("the rebase never reached the stall")
+	}
+	assertNoRebaseLeft(t, r, head)
+}
+
+func TestRun_CancelCannotHangOnChildHoldingOutput(t *testing.T) {
+	r, _ := fixture(t)
+	cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	// The alias's shell outlives a killed git and keeps git's stdout open.
+	_, err := r.Run(cctx, "-c", "alias.slow=!sleep 8", "slow")
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if took := time.Since(start); took > 6*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+func TestRun_ChildOutlivingSuccessfulGitIsNotAFailure(t *testing.T) {
+	r, _ := fixture(t)
+	out, err := r.Run(ctx, "-c", "alias.bg=!sleep 4 & echo started", "bg")
+	if err != nil {
+		t.Fatalf("git itself succeeded: %v", err)
+	}
+	if !strings.Contains(out, "started") {
+		t.Errorf("stdout %q", out)
 	}
 }
 

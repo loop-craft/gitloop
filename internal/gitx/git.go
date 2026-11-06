@@ -12,12 +12,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/IlanEiland1/gitloop/internal/plan"
 )
 
-// originRemote is the remote PushBranch targets.
-const originRemote = "origin"
+const (
+	// originRemote is the remote PushBranch targets.
+	originRemote = "origin"
+	// waitDelay bounds how long Run waits once git has exited or ctx is done: a
+	// hook or alias can leave a child holding git's output open.
+	waitDelay = 2 * time.Second
+	// abortTimeout bounds cleaning up a rebase after ctx is cancelled.
+	abortTimeout = 30 * time.Second
+)
 
 // Repo is the root of a git working tree: the primary checkout or a linked
 // worktree.
@@ -37,7 +46,12 @@ func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	// SIGTERM lets git release its locks. SIGKILL would strand index.lock, which
+	// blocks every later git command in the tree. WaitDelay is the backstop.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = waitDelay
+	// exec.ErrWaitDelay means git itself succeeded and only a child lingered.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.String())
@@ -128,7 +142,8 @@ func (r Repo) CommitAll(ctx context.Context, msg string) (committed bool, err er
 
 // Rebase rebases the current branch onto onto. On a conflict it aborts and
 // returns true, nil, leaving the tree clean and the branch where it was. Any
-// other failure is an error, and a dirty tree is refused before starting.
+// other failure is an error, and a dirty tree is refused before starting. A
+// rebase stopped by ctx is an error too, and is still aborted.
 func (r Repo) Rebase(ctx context.Context, onto string) (conflict bool, err error) {
 	clean, err := r.StatusClean(ctx)
 	if err != nil {
@@ -143,21 +158,24 @@ func (r Repo) Rebase(ctx context.Context, onto string) (conflict bool, err error
 	if rebaseErr == nil {
 		return false, nil
 	}
-	gitPath, err := r.Run(ctx, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")
+	// ctx may be why the rebase stopped, and it must not stay in progress.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortTimeout)
+	defer cancel()
+	gitPath, err := r.Run(cleanup, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")
 	if err != nil {
 		return false, errors.Join(rebaseErr, err)
 	}
 	if _, err := os.Stat(strings.TrimSpace(gitPath)); errors.Is(err, os.ErrNotExist) {
 		return false, rebaseErr // refused before it began, such as an unknown ref
 	}
-	unmerged, err := r.Run(ctx, "ls-files", "--unmerged")
+	unmerged, err := r.Run(cleanup, "ls-files", "--unmerged")
 	if err != nil {
 		return false, errors.Join(rebaseErr, err)
 	}
-	if _, err := r.Run(ctx, "rebase", "--abort"); err != nil {
+	if _, err := r.Run(cleanup, "rebase", "--abort"); err != nil {
 		return false, errors.Join(rebaseErr, err)
 	}
-	if unmerged == "" {
+	if unmerged == "" || ctx.Err() != nil {
 		return false, rebaseErr
 	}
 	return true, nil
