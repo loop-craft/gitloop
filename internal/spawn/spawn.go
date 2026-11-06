@@ -40,9 +40,8 @@ func Run(ctx context.Context, c gh.Client, repo *config.Repo, p *plan.Plan, base
 		return res, reject(ctx, c, p.DecisionID, fmt.Sprintf("Plan rejected, no issues created:\n\n%v", err), err)
 	}
 	if _, err := authority.VerifyPlanProvenance(ctx, c, repo, p, baseBranch); err != nil {
-		// A denial is a plain error; a failed API call wraps its cause. Only a
-		// denial is the plan's fault, so only it is reported on the decision.
-		if errors.Unwrap(err) != nil {
+		// Only a denial is the plan's fault, so only it is reported on the decision.
+		if !errors.Is(err, authority.ErrDenied) {
 			return res, fmt.Errorf("verify plan provenance: %w", err)
 		}
 		return res, reject(ctx, c, p.DecisionID, fmt.Sprintf("Plan rejected, no issues created: its provenance could not be verified: %v", err), err)

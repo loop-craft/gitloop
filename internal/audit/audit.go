@@ -333,9 +333,8 @@ func taskIssueKey(iss *gh.Issue, n, decision int) (string, []string) {
 }
 
 // taskAuthority verifies the base-branch plan's provenance. A denial, or an
-// object GitHub doesn't have, fails the check. VerifyPlanProvenance wraps any
-// failed API call and returns denials as plain errors, so what remains is an
-// API failure, which leaves no verdict and is returned.
+// object GitHub doesn't have, fails the check. What remains is an API failure,
+// which leaves no verdict and is returned.
 func taskAuthority(ctx context.Context, c gh.Client, in baseInputs, p *plan.Plan, decision int, base string) (Check, error) {
 	fail := func(format string, args ...any) (Check, error) {
 		return Check{Name: Authority, Detail: fmt.Sprintf(format, args...)}, nil
@@ -354,7 +353,7 @@ func taskAuthority(ctx context.Context, c gh.Client, in baseInputs, p *plan.Plan
 	if err == nil {
 		return Check{Name: Authority, Passed: true, Detail: fmt.Sprintf("plan merged through a PR by domain member %q", author)}, nil
 	}
-	if errors.Unwrap(err) != nil && !errors.Is(err, gh.ErrNotFound) {
+	if !errors.Is(err, authority.ErrDenied) && !errors.Is(err, gh.ErrNotFound) {
 		return Check{}, fmt.Errorf("verify plan provenance: %w", err)
 	}
 	return fail("%v", err)

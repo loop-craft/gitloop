@@ -451,6 +451,26 @@ func TestRun_TouchingPlansFails(t *testing.T) {
 	wantFailed(t, run(t, fx), Boundary, plan.Path(decisionID))
 }
 
+func TestRun_TouchingControlPathsFails(t *testing.T) {
+	for _, file := range []plan.ChangedFile{
+		{Path: configPath},
+		{Path: ".github/workflows/gitloop.yml"},
+		{Path: "moved.yml", PreviousPath: configPath},
+		{Path: "moved.yml", PreviousPath: ".github/workflows/gitloop.yml"},
+	} {
+		t.Run(file.Path+" from "+file.PreviousPath, func(t *testing.T) {
+			fx := newTaskFixture(t, "backend")
+			fx.f.SetFile("main", plan.Path(decisionID), planYAML(decisionID, "backend", "**"))
+			fx.f.SetPRFiles(fx.pr.Number, []plan.ChangedFile{file})
+			want := file.Path
+			if file.PreviousPath != "" {
+				want = file.PreviousPath
+			}
+			wantFailed(t, run(t, fx), Boundary, want)
+		})
+	}
+}
+
 func TestRun_UnauthorizedApproverFails(t *testing.T) {
 	fx := newTaskFixture(t, "backend")
 	fx.f.SetActor("mallory")
@@ -694,6 +714,22 @@ func TestRun_APIErrorFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A denial fails the check; a failed lookup is returned as an error, with no verdict.
+func TestRun_TaskAuthorityClassifiesProvenanceErrors(t *testing.T) {
+	t.Run("denial fails the check", func(t *testing.T) {
+		fx := newTaskFixture(t, "backend")
+		fx.f.SetLastCommit("main", plan.Path(decisionID), "direct")
+		wantFailed(t, run(t, fx), Authority, "direct push")
+	})
+	t.Run("lookup error is returned", func(t *testing.T) {
+		fx := newTaskFixture(t, "backend")
+		fx.f.FailOn("MergedPRForCommit", 0, errors.New("boom"))
+		if r, err := Run(ctx, fx.f, fx.pr.Number); err == nil || !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("err = %v, report:\n%s", err, r)
+		}
+	})
 }
 
 func TestRun_IncompletePRFailsClosed(t *testing.T) {

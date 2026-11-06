@@ -78,8 +78,8 @@ func TestProvenance_PlanFromOtherBranchFails(t *testing.T) {
 				t.Fatalf("want an error naming %s, got %v", plan.Branch(7), err)
 			}
 			// A denial, not a failed API call: callers report it as the plan's fault.
-			if errors.Unwrap(err) != nil {
-				t.Fatalf("denial wraps %v", errors.Unwrap(err))
+			if !errors.Is(err, ErrDenied) {
+				t.Fatalf("not a denial: %v", err)
 			}
 		})
 	}
@@ -143,5 +143,69 @@ func TestIsMember_TeamLookupErrorNeverFalse(t *testing.T) {
 	got, err := IsMember(ctx, f, config.DomainAuthority{Team: "org/none"}, "x")
 	if err == nil || got {
 		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestProvenance_ClassifiesDenialsAndLookupErrors(t *testing.T) {
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name   string
+		author string
+		base   string
+		setup  func(*gh.Fake, *config.Repo, *plan.Plan)
+		denied bool
+	}{
+		{"empty domain", "alice", "main", func(_ *gh.Fake, _ *config.Repo, p *plan.Plan) { p.Domain = "" }, true},
+		{"unconfigured domain", "alice", "main", func(_ *gh.Fake, _ *config.Repo, p *plan.Plan) { p.Domain = "nope" }, true},
+		{"direct push", "alice", "main", func(f *gh.Fake, _ *config.Repo, _ *plan.Plan) { f.SetLastCommit("main", plan.Path(7), "direct") }, true},
+		{"wrong base", "alice", "release", nil, true},
+		{"non-member", "mallory", "main", nil, true},
+		{"malformed team", "alice", "main", func(_ *gh.Fake, r *config.Repo, _ *plan.Plan) {
+			r.Domains["backend"] = config.DomainAuthority{Team: "no-slash"}
+		}, true},
+		{"last commit lookup fails", "alice", "main", func(f *gh.Fake, _ *config.Repo, _ *plan.Plan) { f.FailOn("LastCommitForPath", 0, boom) }, false},
+		{"merged PR lookup fails", "alice", "main", func(f *gh.Fake, _ *config.Repo, _ *plan.Plan) { f.FailOn("MergedPRForCommit", 0, boom) }, false},
+		{"team lookup fails", "alice", "main", func(f *gh.Fake, r *config.Repo, _ *plan.Plan) {
+			r.Domains["backend"] = config.DomainAuthority{Team: "org/be"}
+			f.AddTeamMember("org", "be", "alice")
+			f.FailOn("IsTeamMember", 0, boom)
+		}, false},
+		{"team not found", "alice", "main", func(_ *gh.Fake, r *config.Repo, _ *plan.Plan) {
+			r.Domains["backend"] = config.DomainAuthority{Team: "org/missing"}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, repo, p := provFixture(t, tc.author, tc.base)
+			if tc.setup != nil {
+				tc.setup(f, repo, p)
+			}
+			_, err := VerifyPlanProvenance(ctx, f, repo, p, "main")
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if got := errors.Is(err, ErrDenied); got != tc.denied {
+				t.Fatalf("errors.Is(ErrDenied) = %v, want %v: %v", got, tc.denied, err)
+			}
+		})
+	}
+}
+
+func TestDenialTextOmitsTheSentinel(t *testing.T) {
+	f, repo, p := provFixture(t, "mallory", "main")
+	_, err := VerifyPlanProvenance(ctx, f, repo, p, "main")
+	if want := `PR #1 author "mallory" is not a member of domain "backend"`; err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestIsMember_ClassifiesErrors(t *testing.T) {
+	f := gh.NewFake()
+	_, err := IsMember(ctx, f, config.DomainAuthority{Team: "no-slash"}, "x")
+	if !errors.Is(err, ErrDenied) {
+		t.Errorf("malformed team: %v", err)
+	}
+	_, err = IsMember(ctx, f, config.DomainAuthority{Team: "org/none"}, "x")
+	if err == nil || errors.Is(err, ErrDenied) {
+		t.Errorf("failed lookup: %v", err)
 	}
 }

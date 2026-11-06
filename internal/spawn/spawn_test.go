@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/IlanEiland1/gitloop/internal/authority"
 	"github.com/IlanEiland1/gitloop/internal/config"
 	"github.com/IlanEiland1/gitloop/internal/gh"
 	"github.com/IlanEiland1/gitloop/internal/plan"
@@ -251,6 +252,31 @@ func TestRun_ProvenanceAPIErrorIsReturnedWithoutCreating(t *testing.T) {
 	if len(issues(t, f, state.LabelTask)) != 0 || len(f.Comments(specID)) != 0 {
 		t.Fatal("acted on an API error")
 	}
+}
+
+func TestRun_ProvenanceClassifiedByErrDenied(t *testing.T) {
+	t.Run("denial is reported on the decision", func(t *testing.T) {
+		f, repo, p := fixture(t)
+		f.SetLastCommit("main", plan.Path(specID), "direct")
+		_, err := Run(ctx, f, repo, p, "main")
+		if !errors.Is(err, authority.ErrDenied) {
+			t.Fatalf("err = %v", err)
+		}
+		if len(f.Comments(specID)) != 1 {
+			t.Fatalf("comments %q", f.Comments(specID))
+		}
+	})
+	t.Run("lookup error is not", func(t *testing.T) {
+		f, repo, p := fixture(t)
+		f.FailOn("LastCommitForPath", 0, errors.New("boom"))
+		_, err := Run(ctx, f, repo, p, "main")
+		if err == nil || errors.Is(err, authority.ErrDenied) {
+			t.Fatalf("err = %v", err)
+		}
+		if len(f.Comments(specID)) != 0 {
+			t.Fatalf("comments %q", f.Comments(specID))
+		}
+	})
 }
 
 func TestRun_InvalidPlanCommentsAndCreatesNothing(t *testing.T) {
