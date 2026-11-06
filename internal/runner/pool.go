@@ -21,7 +21,8 @@ import (
 )
 
 const (
-	taskKind = "task"
+	taskKind       = "task"
+	repoConfigPath = ".gitloop/config.yml"
 
 	// defaultTickTimeout bounds one poll, since the real client has no HTTP timeout
 	// and a hung request would otherwise freeze polling. It doesn't reach workers.
@@ -613,9 +614,13 @@ func readPlanTask(ctx context.Context, c gh.Client, repo *config.Repo, meta stat
 	if err != nil {
 		return planTask{}, fmt.Errorf("read plan %s: %w", path, err)
 	}
+	domains, err := baseDomains(ctx, c, repo)
+	if err != nil {
+		return planTask{}, err
+	}
 	pl, err := plan.Parse(data)
 	if err == nil {
-		err = pl.Validate(repo.DomainNames())
+		err = pl.Validate(domains)
 	}
 	if err != nil {
 		return planTask{problem: fmt.Sprintf("its plan %s on %s is invalid: %v", path, repo.BaseBranch, err)}, nil
@@ -628,6 +633,26 @@ func readPlanTask(ctx context.Context, c gh.Client, repo *config.Repo, meta stat
 		return planTask{problem: fmt.Sprintf("its plan %s has no task with key %q", path, meta.Key)}, nil
 	}
 	return planTask{plan: pl, task: pl.SpawnedTasks[i]}, nil
+}
+
+// baseDomains returns the domains a plan on the base branch is valid against: those
+// in the base branch's config, as spawn and the audit go by, since this checkout's
+// copy may predate the plan. Without a usable config on base there is nothing newer
+// to go by, so it returns the checkout's: the audit fails any PR in that state. It
+// returns an error only for a read that is worth retrying.
+func baseDomains(ctx context.Context, c gh.Client, repo *config.Repo) ([]string, error) {
+	data, err := c.GetFile(ctx, repoConfigPath, repo.BaseBranch)
+	if errors.Is(err, gh.ErrNotFound) || errors.Is(err, gh.ErrSymlink) {
+		return repo.DomainNames(), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read repo config: %w", err)
+	}
+	onBase, err := config.ParseRepo(data)
+	if err != nil {
+		return repo.DomainNames(), nil
+	}
+	return onBase.DomainNames(), nil
 }
 
 // Released says what ReleaseTask did. Warnings are things the caller should pass

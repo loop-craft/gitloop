@@ -1486,3 +1486,40 @@ func TestReleaseTask(t *testing.T) {
 		}
 	})
 }
+
+// A plan is valid by the base branch's config, as spawn and the audit judge it. A
+// checkout that hasn't pulled a newly added domain must not block its task.
+func TestTick_ValidatesPlanAgainstBaseBranchDomains(t *testing.T) {
+	pf := newPoolFixture(t)
+	task := pf.addTask("task", "backend")
+	pf.addDelegated("warehouse", "data")
+	pf.fake.SetFile("main", ".gitloop/config.yml", []byte("domains:\n  backend:\n    users: [alice]\n  data:\n    users: [dana]\n"))
+	p := pf.newPool(2, false)
+	tickAndWait(t, p)
+	pf.assertExecuted(task, 1)
+	pf.assertStatus(task.Number, state.StatusPROpen)
+}
+
+// Without a usable config on base there is nothing newer to go by, so the checkout's
+// is used. That still blocks a domain neither knows, and the audit fails such a PR.
+func TestTick_FallsBackToCheckoutDomains(t *testing.T) {
+	for name, seed := range map[string]func(*gh.Fake){
+		"missing": func(*gh.Fake) {},
+		"invalid": func(f *gh.Fake) { f.SetFile("main", ".gitloop/config.yml", []byte("nonsense: [")) },
+		"symlink": func(f *gh.Fake) { f.SetSymlink("main", ".gitloop/config.yml") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pf := newPoolFixture(t)
+			task := pf.addTask("task", "backend")
+			pf.addDelegated("warehouse", "data")
+			seed(pf.fake)
+			p := pf.newPool(2, false)
+			tickAndWait(t, p)
+			pf.assertExecuted(task, 0)
+			pf.assertStatus(task.Number, state.StatusBlocked)
+			if c := pf.fake.Comments(task.Number); len(c) != 1 || !strings.Contains(c[0], `unknown domain "data"`) {
+				t.Errorf("comments %q", c)
+			}
+		})
+	}
+}
