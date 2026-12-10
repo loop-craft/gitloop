@@ -35,7 +35,16 @@ Then:
 1. In `.gitloop/config.yml`, give each domain `users: [...]` or `team: org/slug`. Team domains need a `GITLOOP_ORG_TOKEN` repository secret, because the default token can't read team membership. Run `gitloop init` again with the same `--version` after adding domains, so that their labels exist.
 2. Commit and merge the generated files.
 3. Make `gitloop/audit` a required status check on the base branch.
-4. Run `gitloop doctor`. It exits non-zero only on errors.
+4. **On a public repository**, allow the workflow's events. Since 2 December 2026, GitHub blocks `pull_request_target` on public repositories unless an Actions policy allows it, and without it the audit never starts, so no PR can merge. Under **Settings > Actions > Policies**, add a policy that applies to `.github/workflows/gitloop.yml` and allows the `pull_request_target` and `push` events. Scope it to that one file, so that it allows nothing extra for your other workflows. With the API:
+
+   ```sh
+   gh api -X POST repos/OWNER/REPO/actions/policies --input - <<< '{"name": "gitloop", "enforcement": "active",
+     "conditions": {"workflow_path": {"include": [".github/workflows/gitloop.yml"], "exclude": []}},
+     "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target", "push"]}}]}'
+   ```
+
+   The workflow is safe to allow because it never checks out or runs the PR's code. Private repositories don't need this.
+5. Run `gitloop doctor`. It exits non-zero only on errors.
 
 Each developer also writes `~/.gitloop/config.yml`:
 
