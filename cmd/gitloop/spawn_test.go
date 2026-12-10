@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/IlanEiland1/gitloop/internal/gitx"
+	"github.com/loop-craft/gitloop/internal/gitx"
 )
 
 func gitIn(t *testing.T, dir string, args ...string) string {

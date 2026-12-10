@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/IlanEiland1/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/gh"
 )
 
 // rollbackTimeout bounds cleanup that has to run after ctx is cancelled.

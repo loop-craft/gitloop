@@ -33,7 +33,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go install github.com/IlanEiland1/gitloop/cmd/gitloop@[[.Version]]
+      - run: go install github.com/loop-craft/gitloop/cmd/gitloop@[[.Version]]
       - env:
           GITHUB_TOKEN: ${{ secrets.GITLOOP_ORG_TOKEN || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -60,7 +60,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go install github.com/IlanEiland1/gitloop/cmd/gitloop@[[.Version]]
+      - run: go install github.com/loop-craft/gitloop/cmd/gitloop@[[.Version]]
       - env:
           GITHUB_TOKEN: ${{ secrets.GITLOOP_ORG_TOKEN || secrets.GITHUB_TOKEN }}
           BEFORE: ${{ github.event.before }}

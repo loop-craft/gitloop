@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/IlanEiland1/gitloop/internal/authority"
-	"github.com/IlanEiland1/gitloop/internal/config"
-	"github.com/IlanEiland1/gitloop/internal/gh"
-	"github.com/IlanEiland1/gitloop/internal/state"
+	"github.com/loop-craft/gitloop/internal/authority"
+	"github.com/loop-craft/gitloop/internal/config"
+	"github.com/loop-craft/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/state"
 )
 
 const claimKind = "decision"

@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/IlanEiland1/gitloop/internal/audit"
-	"github.com/IlanEiland1/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/audit"
+	"github.com/loop-craft/gitloop/internal/gh"
 )
 
 func newAuditCmd() *cobra.Command {

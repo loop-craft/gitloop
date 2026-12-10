@@ -12,9 +12,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/IlanEiland1/gitloop/internal/config"
-	"github.com/IlanEiland1/gitloop/internal/gh"
-	"github.com/IlanEiland1/gitloop/internal/state"
+	"github.com/loop-craft/gitloop/internal/config"
+	"github.com/loop-craft/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/state"
 )
 
 var ctx = context.Background()
@@ -380,7 +380,7 @@ func TestWorkflow_JobNameIsExact(t *testing.T) {
 
 func TestWorkflow_PinsVersion(t *testing.T) {
 	text, w := rendered(t)
-	install := "go install github.com/IlanEiland1/gitloop/cmd/gitloop@" + testVersion
+	install := "go install github.com/loop-craft/gitloop/cmd/gitloop@" + testVersion
 	for _, name := range []string{"audit", "spawn"} {
 		found := false
 		for _, s := range w.Jobs[name].Steps {

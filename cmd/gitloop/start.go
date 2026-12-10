@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/IlanEiland1/gitloop/internal/config"
-	"github.com/IlanEiland1/gitloop/internal/runner"
+	"github.com/loop-craft/gitloop/internal/config"
+	"github.com/loop-craft/gitloop/internal/runner"
 )
 
 func newStartCmd() *cobra.Command {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
-	"github.com/IlanEiland1/gitloop/internal/plan"
+	"github.com/loop-craft/gitloop/internal/plan"
 )
 
 const perPage = 100

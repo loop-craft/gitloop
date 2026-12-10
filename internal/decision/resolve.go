@@ -12,10 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/IlanEiland1/gitloop/internal/config"
-	"github.com/IlanEiland1/gitloop/internal/gh"
-	"github.com/IlanEiland1/gitloop/internal/gitx"
-	"github.com/IlanEiland1/gitloop/internal/plan"
+	"github.com/loop-craft/gitloop/internal/config"
+	"github.com/loop-craft/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/gitx"
+	"github.com/loop-craft/gitloop/internal/plan"
 )
 
 // Resolve validates the decision's plan in the primary checkout, pushes it alone

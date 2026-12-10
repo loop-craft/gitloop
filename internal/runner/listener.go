@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/IlanEiland1/gitloop/internal/state"
+	"github.com/loop-craft/gitloop/internal/state"
 )
 
 // announceDecisions prints each decision waiting to be claimed in this domain, once

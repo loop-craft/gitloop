@@ -9,11 +9,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/IlanEiland1/gitloop/internal/config"
-	"github.com/IlanEiland1/gitloop/internal/decision"
-	"github.com/IlanEiland1/gitloop/internal/gh"
-	"github.com/IlanEiland1/gitloop/internal/runner"
-	"github.com/IlanEiland1/gitloop/internal/state"
+	"github.com/loop-craft/gitloop/internal/config"
+	"github.com/loop-craft/gitloop/internal/decision"
+	"github.com/loop-craft/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/runner"
+	"github.com/loop-craft/gitloop/internal/state"
 )
 
 func newTaskCmd() *cobra.Command {

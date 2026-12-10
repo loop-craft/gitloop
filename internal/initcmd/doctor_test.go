@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/IlanEiland1/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/gh"
 )
 
 // healthy is a repo set up with init and a real user config and team-free

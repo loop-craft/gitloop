@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/IlanEiland1/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/gh"
 )
 
 func claimFixture(t *testing.T) (*gh.Fake, int) {

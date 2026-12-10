@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/IlanEiland1/gitloop/internal/plan"
+	"github.com/loop-craft/gitloop/internal/plan"
 )
 
 const (

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/IlanEiland1/gitloop/internal/plan"
+	"github.com/loop-craft/gitloop/internal/plan"
 )
 
 // Fake is an in-memory Client for tests, safe for concurrent use. It mirrors the

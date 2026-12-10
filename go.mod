@@ -1,4 +1,4 @@
-module github.com/IlanEiland1/gitloop
+module github.com/loop-craft/gitloop
 
 go 1.27.3
 

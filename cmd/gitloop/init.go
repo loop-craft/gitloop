@@ -9,8 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/IlanEiland1/gitloop/internal/gh"
-	"github.com/IlanEiland1/gitloop/internal/initcmd"
+	"github.com/loop-craft/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/initcmd"
 )
 
 func newInitCmd() *cobra.Command {

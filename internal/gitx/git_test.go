@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/IlanEiland1/gitloop/internal/plan"
+	"github.com/loop-craft/gitloop/internal/plan"
 )
 
 var ctx = context.Background()

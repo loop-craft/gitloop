@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/IlanEiland1/gitloop/internal/decision"
+	"github.com/loop-craft/gitloop/internal/decision"
 )
 
 func newDecisionCmd() *cobra.Command {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/IlanEiland1/gitloop/internal/gh"
-	"github.com/IlanEiland1/gitloop/internal/initcmd"
+	"github.com/loop-craft/gitloop/internal/gh"
+	"github.com/loop-craft/gitloop/internal/initcmd"
 )
 
 func TestInitCmd_RequiresVersion(t *testing.T) {

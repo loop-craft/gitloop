@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/IlanEiland1/gitloop/internal/plan"
+	"github.com/loop-craft/gitloop/internal/plan"
 )
 
 var (

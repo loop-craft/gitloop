@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/IlanEiland1/gitloop/internal/plan"
-	"github.com/IlanEiland1/gitloop/internal/state"
+	"github.com/loop-craft/gitloop/internal/plan"
+	"github.com/loop-craft/gitloop/internal/state"
 )
 
 func (e *gitEnv) writePlan(t *testing.T, content string) {

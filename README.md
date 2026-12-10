@@ -11,7 +11,7 @@ This is the core loop MVP. **It has not yet been run against real GitHub.** See 
 You need Go 1.27.3 or later, git, a `github.com` remote named `origin`, and a Unix system.
 
 ```sh
-go install github.com/IlanEiland1/gitloop/cmd/gitloop@<version>
+go install github.com/loop-craft/gitloop/cmd/gitloop@<version>
 ```
 
 GitHub auth comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
