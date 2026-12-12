@@ -72,9 +72,9 @@ func runSpawn(ctx context.Context, cmd *cobra.Command, since string) error {
 // plan whose decision is still open. A plan's decision stays open until its
 // spawn finishes, so the second set catches a run GitHub cancelled: the spawn
 // job's concurrency group keeps one pending run and cancels any it replaces,
-// and the replacement only sees its own push. A rejected plan in the second
-// set was reported when it changed; it is re-checked and logged, but doesn't
-// fail the job or comment again.
+// and the replacement only sees its own push. A rejected
+// or unreadable plan in the second set was reported when it changed; it is
+// re-checked and logged, but doesn't fail the job or comment again.
 func spawnPlans(ctx context.Context, out io.Writer, checkout gitx.Repo, repo *config.Repo, client gh.Client, since string) error {
 	changed, err := changedPlanFiles(ctx, checkout, since)
 	if err != nil {
@@ -86,6 +86,11 @@ func spawnPlans(ctx context.Context, out io.Writer, checkout gitx.Repo, repo *co
 		content, err := checkout.ReadRegularFile(file)
 		if errors.Is(err, fs.ErrNotExist) {
 			return // deleted in the range
+		}
+		if err != nil && recheck {
+			// It failed the job on the push that changed it.
+			fmt.Fprintf(out, "%s: still unreadable: %v\n", file, err)
+			return
 		}
 		if err != nil {
 			errs = append(errs, err)

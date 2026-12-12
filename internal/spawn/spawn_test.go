@@ -441,3 +441,24 @@ func TestRun_CommentListErrorIsNotRejected(t *testing.T) {
 		t.Fatalf("comments %q", c)
 	}
 }
+
+func TestRun_RejectionMatchesCommentDespiteLineEndings(t *testing.T) {
+	f, repo, p := fixture(t)
+	p.SpawnedTasks[0].Domain = "nonesuch"
+	if _, err := Run(ctx, f, repo, p, "main"); !errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	// Replace the comment with what GitHub might return for it.
+	posted := f.Comments(specID)[0]
+	f2, repo2, p2 := fixture(t)
+	p2.SpawnedTasks[0].Domain = "nonesuch"
+	if err := f2.Comment(ctx, specID, strings.ReplaceAll(posted, "\n", "\r\n")+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(ctx, f2, repo2, p2, "main"); !errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if c := f2.Comments(specID); len(c) != 1 {
+		t.Fatalf("comments %q, want the one already there", c)
+	}
+}

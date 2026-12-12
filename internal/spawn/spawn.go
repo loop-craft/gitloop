@@ -169,12 +169,19 @@ func reject(ctx context.Context, c gh.Client, n int, msg string, cause error) er
 	if err != nil {
 		return errors.Join(cause, fmt.Errorf("list comments on #%d: %w", n, err))
 	}
-	if !slices.Contains(existing, msg) {
+	if !slices.ContainsFunc(existing, func(body string) bool { return sameComment(body, msg) }) {
 		if err := c.Comment(ctx, n, msg); err != nil {
 			return errors.Join(cause, fmt.Errorf("comment on #%d: %w", n, err))
 		}
 	}
 	return &rejection{cause: cause}
+}
+
+// sameComment compares comment bodies, ignoring line endings and whitespace at
+// either end, which GitHub may not return as sent.
+func sameComment(a, b string) bool {
+	norm := func(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
+	return norm(a) == norm(b)
 }
 
 func labelsFor(p *plan.Plan) []string {

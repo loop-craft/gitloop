@@ -134,7 +134,7 @@ func TestSpawn_RejectsSymlinkedPlan(t *testing.T) {
 		dir := spawnRepo(t)
 		writeContent(t, dir, "elsewhere.yml", "not read")
 		link(t, dir, ".gitloop/plans/decision-1.yml", "../../elsewhere.yml")
-		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") {
+		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") || !strings.Contains(err.Error(), "127.0.0.1:1") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -142,7 +142,7 @@ func TestSpawn_RejectsSymlinkedPlan(t *testing.T) {
 		dir := spawnRepo(t)
 		writeContent(t, dir, "real/decision-1.yml", "not read")
 		link(t, dir, ".gitloop/plans", "../real")
-		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") {
+		if err := spawnErr(t); err == nil || !strings.Contains(err.Error(), "symlink") || !strings.Contains(err.Error(), "127.0.0.1:1") {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -307,5 +307,30 @@ func TestSpawnPlans_OpenDecisionListErrorFailsTheJob(t *testing.T) {
 	f.FailOn("ListIssues", 0, errors.New("boom"))
 	if err := spawnPlans(context.Background(), new(bytes.Buffer), checkout, repo, f, before); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestSpawnPlans_RecheckedUnreadablePlanIsLogged(t *testing.T) {
+	checkout, f, repo, _ := recoveryFixture(t)
+	writeContent(t, checkout.Dir, "elsewhere.yml", recoveryPlan(3))
+	if err := os.Remove(filepath.Join(checkout.Dir, ".gitloop/plans/decision-3.yml")); err != nil {
+		t.Fatal(err)
+	}
+	link(t, checkout.Dir, ".gitloop/plans/decision-3.yml", "../../elsewhere.yml")
+	gitIn(t, checkout.Dir, "add", "-A")
+	gitIn(t, checkout.Dir, "commit", "-q", "-m", "symlink plan 3")
+	head := gitIn(t, checkout.Dir, "rev-parse", "HEAD")
+
+	var out bytes.Buffer
+	err := spawnPlans(context.Background(), &out, checkout, repo, f, head+"~1")
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("push that adds it: err = %v", err)
+	}
+	out.Reset()
+	if err := spawnPlans(context.Background(), &out, checkout, repo, f, head); err != nil {
+		t.Fatalf("later push: err = %v", err)
+	}
+	if !strings.Contains(out.String(), "decision-3.yml: still unreadable") {
+		t.Fatalf("output:\n%s", out.String())
 	}
 }
