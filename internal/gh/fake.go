@@ -672,13 +672,17 @@ func (f *Fake) ActionsEventPolicies(ctx context.Context) (ActionsPolicies, error
 	return ActionsPolicies{Private: f.policies.Private, Policies: slices.Clone(f.policies.Policies)}, nil
 }
 
-func (f *Fake) EnableAutoMerge(ctx context.Context, prNumber int) error {
+func (f *Fake) EnableAutoMerge(ctx context.Context, prNumber int, expectedHeadSHA string) error {
 	defer f.mu.Unlock()
 	if err := f.enter(ctx, "EnableAutoMerge"); err != nil {
 		return err
 	}
-	if _, ok := f.prs[prNumber]; !ok {
+	pr, ok := f.prs[prNumber]
+	if !ok {
 		return fmt.Errorf("gh.Fake: enable auto-merge on PR #%d: %w", prNumber, ErrNotFound)
+	}
+	if pr.HeadSHA != expectedHeadSHA {
+		return fmt.Errorf("gh.Fake: enable auto-merge on PR #%d: head is %s, not the expected %s", prNumber, pr.HeadSHA, expectedHeadSHA)
 	}
 	f.autoMerge[prNumber] = true
 	return nil

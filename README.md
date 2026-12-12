@@ -148,7 +148,7 @@ The plan lives at `.gitloop/plans/decision-<id>.yml`, and unknown fields are err
 
 - **`key` is new and required** on every task and delegated decision, unique across both, matching `^[a-z0-9-]+$`.
 - **`acceptance_criteria` is gone**, and using it is an error. It splits into `checks` (commands that must exit 0) and `criteria` (prose for the agent and the reviewer).
-- **`merge` is new**: `auto` or `review`, default `review`. `auto` enables auto-merge only if `gitloop/audit` is confirmed as a required check.
+- **`merge` is new**: `auto` or `review`, default `review`. `auto` enables auto-merge only if `gitloop/audit` is confirmed as a required check and the runner's own run of the audit passes for the base and commit it pushed (see below).
 - **`depends_on` is new**: keys from either section. Cycles and unknown keys are errors.
 - **A plan needs at least one task or delegated decision.** With neither, dismiss the decision.
 
@@ -221,6 +221,15 @@ flowchart LR
 
 Task PRs can't make those changes: `.gitloop/**` and `.github/workflows/**` are refused by the runner and the audit, whatever `allowed_paths` says, even with `merge: auto`. So a legitimate change to them needs an ordinary PR with human review, which is the path that skips the audit.
 
+**A later run on the same commit replaces the audit's status.** GitHub keeps one `gitloop/audit` status per commit, whichever PR ran it. In the live run, a failing task PR went from blocked to mergeable when an ordinary PR was opened at the same commit and its skipped audit reported a pass. A passing audit from a second PR into an unprotected branch would do the same. So a green check on a task PR doesn't prove that PR passed. For `merge: auto`, the runner therefore audits the PR itself before enabling auto-merge. It enables auto-merge only on a passing task audit against the base it targets, at the commit it pushed, and GitHub refuses to enable it if the head has moved since. If the audit fails or doesn't match, the PR is left for a human with a comment holding the report. This is a check at one moment, and these remain open:
+
+- a push to the branch after auto-merge is on;
+- a PR the runner reuses from an earlier run that already had auto-merge on: a failing audit now doesn't turn it off;
+- a human, or an agent with your credentials, merging a task PR that only looks audited;
+- auto-merge enabled by hand.
+
+Before merging a task PR by hand, read its audit log for the head commit, or run `gitloop audit --pr N`.
+
 One thing still holds: spawn's provenance check refuses a plan merged from any branch but its plan branch, and creates nothing. If such a merge changes a plan whose tasks already exist, those tasks' PRs fail the audit's Authority check.
 
 **A session's limits.** A session discards file changes and commits, but it can't stop an agent pushing with your credentials. Branches or tags it creates survive, and are named in a warning.
@@ -241,10 +250,13 @@ Not in this MVP:
 **Unverified against GitHub**
 
 - Not yet confirmed by the live run: `refs/gitloop/claims/*` acceptance, the workflow, and the Trees-based symlink walk.
-- A PR can likely add a workflow with a job named `gitloop/audit` that reports a passing check of the same name on the same commit (recalled GitHub behaviour, untested). Mitigate with code owners and required reviews on `.github/`, credentials without the `workflow` scope, or an org ruleset's required workflow.
 - Three plan merges seconds apart cancel the middle spawn run: GitHub's concurrency group keeps one pending run and cancels any it replaces (seen in the live run). Each spawn run therefore also re-checks every plan whose decision is still open, so a dropped plan spawns on the next push to `main` that changes a plan. A rejected plan stays rejected: it is logged on each run but commented on only once and doesn't fail the job. To recover without waiting, run `gitloop spawn` with no `--changed-since`.
 - For the same reason, a decision reopened after its plan spawned is closed again by the next plan push, and any task missing from its plan is created. Open a new decision instead of reopening one.
 - **`base_branch` must be the repository's default branch.** Nothing enforces this. By GitHub's documentation, `Closes #N` only closes issues on merges into the default branch, so merged tasks would stay open and their dependents would wait. Also by its documentation, `GET /repos/{o}/{r}/commits/{sha}/pulls`, which provenance uses to find a plan's merged PR, returns only open PRs for a commit not on the default branch, so provenance would find nothing. Both behaviours come from documentation and are on the list to check in the first live run.
+
+**Verified in the live run**
+
+- A PR adding its own workflow with a job named `gitloop/audit`, which passed after the real audit failed on the same commit, did not unblock the PR. Code owners and required reviews on `.github/` are still advised.
 
 **Runner**
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/loop-craft/gitloop/internal/plan"
@@ -319,17 +320,24 @@ func TestFake_ListPRFilesAndCap(t *testing.T) {
 
 func TestFake_EnableAutoMerge(t *testing.T) {
 	f := NewFake()
+	f.SetBranch("h", "sha1")
 	pr, _ := f.CreatePR(ctx, NewPR{Head: "h", Base: "main"})
 	if f.AutoMergeEnabled(pr.Number) {
 		t.Fatal("enabled before call")
 	}
-	if err := f.EnableAutoMerge(ctx, pr.Number); err != nil {
+	if err := f.EnableAutoMerge(ctx, pr.Number, "sha0"); err == nil || !strings.Contains(err.Error(), "sha1") {
+		t.Fatalf("stale head accepted: %v", err)
+	}
+	if f.AutoMergeEnabled(pr.Number) {
+		t.Fatal("enabled on a stale head")
+	}
+	if err := f.EnableAutoMerge(ctx, pr.Number, "sha1"); err != nil {
 		t.Fatal(err)
 	}
 	if !f.AutoMergeEnabled(pr.Number) {
 		t.Fatal("not recorded")
 	}
-	if err := f.EnableAutoMerge(ctx, 99); !errors.Is(err, ErrNotFound) {
+	if err := f.EnableAutoMerge(ctx, 99, "sha1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -449,7 +457,7 @@ func TestFake_EveryMethodHonoursFailOn(t *testing.T) {
 		"MergedPRForCommit": func(f *Fake) error { _, e := f.MergedPRForCommit(ctx, "s"); return e },
 		"IsTeamMember":      func(f *Fake) error { _, e := f.IsTeamMember(ctx, "o", "s", "l"); return e },
 		"IsRequiredCheck":   func(f *Fake) error { _, e := f.IsRequiredCheck(ctx, "b", "c"); return e },
-		"EnableAutoMerge":   func(f *Fake) error { return f.EnableAutoMerge(ctx, 1) },
+		"EnableAutoMerge":   func(f *Fake) error { return f.EnableAutoMerge(ctx, 1, "") },
 	}
 	for name, call := range calls {
 		f := NewFake()
