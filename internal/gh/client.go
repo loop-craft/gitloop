@@ -87,6 +87,9 @@ type Client interface {
 	SetAssignees(ctx context.Context, n int, logins []string) error
 	// Comment works on issues and pull requests.
 	Comment(ctx context.Context, n int, body string) error
+	// ListComments returns the bodies of the comments on issue or PR n,
+	// oldest first.
+	ListComments(ctx context.Context, n int) ([]string, error)
 	// CloseIssue closes with reason completed or not_planned.
 	CloseIssue(ctx context.Context, n int, reason string) error
 	// EnsureLabels creates the labels that don't exist yet.

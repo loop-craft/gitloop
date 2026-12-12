@@ -157,7 +157,7 @@ Not in this MVP:
 
 - Not yet run against real GitHub. `refs/gitloop/claims/*` acceptance, the workflow, and the Trees-based symlink walk are unverified.
 - A PR can likely add a workflow with a job named `gitloop/audit` that reports a passing check of the same name on the same commit (recalled GitHub behaviour, untested). Mitigate with code owners and required reviews on `.github/`, credentials without the `workflow` scope, or an org ruleset's required workflow.
-- From memory of GitHub's concurrency (unverified), three or more plan merges in quick succession can drop a pending spawn run, so a plan silently doesn't spawn. Recover by running `gitloop spawn` with no `--changed-since`.
+- Three plan merges seconds apart cancel the middle spawn run: GitHub's concurrency group keeps one pending run and cancels any it replaces (seen in the live run). Each spawn run therefore also re-checks every plan whose decision is still open, so a dropped plan spawns on the next push to `main` that changes a plan. A rejected plan stays rejected: it is logged on each run but commented on only once and doesn't fail the job. To recover without waiting, run `gitloop spawn` with no `--changed-since`.
 - **`base_branch` must be the repository's default branch.** Nothing enforces this. By GitHub's documentation, `Closes #N` only closes issues on merges into the default branch, so merged tasks would stay open and their dependents would wait. Also by its documentation, `GET /repos/{o}/{r}/commits/{sha}/pulls`, which provenance uses to find a plan's merged PR, returns only open PRs for a commit not on the default branch, so provenance would find nothing. Both behaviours come from documentation and are on the list to check in the first live run.
 
 **Runner**
