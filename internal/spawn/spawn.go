@@ -146,16 +146,42 @@ func RunFile(ctx context.Context, c gh.Client, repo *config.Repo, filePath strin
 	return res, nil
 }
 
-// reject comments msg on decision n and returns cause, joined with any failure
-// to comment.
+// ErrRejected marks a plan that was refused and whose refusal is on its
+// decision as a comment. A failed lookup, or a refusal that couldn't be
+// posted, is never ErrRejected. Test with errors.Is.
+var ErrRejected = errors.New("plan rejected")
+
+// rejection wraps ErrRejected without adding it to the text.
+type rejection struct{ cause error }
+
+func (r *rejection) Error() string   { return r.cause.Error() }
+func (r *rejection) Unwrap() []error { return []error{r.cause, ErrRejected} }
+
+// reject comments msg on decision n and returns cause as a rejection. The same
+// msg is posted once: a plan re-checked on every push stays rejected without
+// repeating itself. A failure to read or post comments is returned joined with
+// cause, and is then not a rejection.
 func reject(ctx context.Context, c gh.Client, n int, msg string, cause error) error {
 	if n <= 0 {
 		return cause
 	}
-	if err := c.Comment(ctx, n, msg); err != nil {
-		return errors.Join(cause, fmt.Errorf("comment on #%d: %w", n, err))
+	existing, err := c.ListComments(ctx, n)
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("list comments on #%d: %w", n, err))
 	}
-	return cause
+	if !slices.ContainsFunc(existing, func(body string) bool { return sameComment(body, msg) }) {
+		if err := c.Comment(ctx, n, msg); err != nil {
+			return errors.Join(cause, fmt.Errorf("comment on #%d: %w", n, err))
+		}
+	}
+	return &rejection{cause: cause}
+}
+
+// sameComment compares comment bodies, ignoring line endings and whitespace at
+// either end, which GitHub may not return as sent.
+func sameComment(a, b string) bool {
+	norm := func(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
+	return norm(a) == norm(b)
 }
 
 func labelsFor(p *plan.Plan) []string {

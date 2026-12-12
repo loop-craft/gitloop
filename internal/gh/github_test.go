@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -305,6 +306,40 @@ func TestGithubClient_Comment(t *testing.T) {
 	})
 	if err := c.Comment(ctx, 1, "hi"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGithubClient_ListCommentsPaginates(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r/issues/7/comments", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			reply(w, 200, `[{"body":"c"}]`)
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s/repos/o/r/issues/7/comments?page=2>; rel="next"`, r.Host))
+		reply(w, 200, `[{"body":"a"},{"body":"b"}]`)
+	})
+	got, err := c.ListComments(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestGithubClient_ListCommentsPropagatesLaterPageError(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r/issues/7/comments", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			reply(w, 500, `{"message":"oops"}`)
+			return
+		}
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s/repos/o/r/issues/7/comments?page=2>; rel="next"`, r.Host))
+		reply(w, 200, `[{"body":"a"}]`)
+	})
+	if got, err := c.ListComments(ctx, 7); err == nil {
+		t.Fatalf("partial list returned without error: %q", got)
 	}
 }
 
