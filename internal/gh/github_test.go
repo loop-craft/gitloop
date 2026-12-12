@@ -865,12 +865,12 @@ func TestGithubClient_EnableAutoMerge(t *testing.T) {
 		if q, _ := b["query"].(string); !strings.Contains(q, "enablePullRequestAutoMerge") {
 			t.Errorf("query = %v", b["query"])
 		}
-		if vars, _ := b["variables"].(map[string]any); vars["id"] != "NODE7" {
+		if vars, _ := b["variables"].(map[string]any); vars["id"] != "NODE7" || vars["head"] != "abc123" {
 			t.Errorf("variables = %v", b["variables"])
 		}
 		reply(w, 200, `{"data":{"enablePullRequestAutoMerge":{"clientMutationId":null}}}`)
 	})
-	if err := c.EnableAutoMerge(ctx, 7); err != nil {
+	if err := c.EnableAutoMerge(ctx, 7, "abc123"); err != nil {
 		t.Fatal(err)
 	}
 	if auth != "Bearer test-token" {
@@ -883,7 +883,7 @@ func TestGithubClient_EnableAutoMergeGraphQLError(t *testing.T) {
 	c, mux := testServer(t)
 	mux.HandleFunc("GET /repos/o/r/pulls/7", replyWith(200, prJSON))
 	mux.HandleFunc("POST /graphql", replyWith(200, `{"data":null,"errors":[{"message":"auto-merge disabled"}]}`))
-	err := c.EnableAutoMerge(ctx, 7)
+	err := c.EnableAutoMerge(ctx, 7, "abc123")
 	if err == nil || !strings.Contains(err.Error(), "auto-merge disabled") {
 		t.Fatalf("err = %v", err)
 	}
@@ -891,7 +891,7 @@ func TestGithubClient_EnableAutoMergeGraphQLError(t *testing.T) {
 
 func TestGithubClient_EnableAutoMergeMissingPR(t *testing.T) {
 	c, _ := testServer(t)
-	if err := c.EnableAutoMerge(ctx, 7); !errors.Is(err, ErrNotFound) {
+	if err := c.EnableAutoMerge(ctx, 7, "abc123"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }

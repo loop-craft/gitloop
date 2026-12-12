@@ -557,11 +557,11 @@ func (c *githubClient) ActionsEventPolicies(ctx context.Context) (ActionsPolicie
 	return out, nil
 }
 
-const enableAutoMergeMutation = `mutation($id: ID!) {
-  enablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
+const enableAutoMergeMutation = `mutation($id: ID!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head}) { clientMutationId }
 }`
 
-func (c *githubClient) EnableAutoMerge(ctx context.Context, prNumber int) error {
+func (c *githubClient) EnableAutoMerge(ctx context.Context, prNumber int, expectedHeadSHA string) error {
 	op := fmt.Sprintf("enable auto-merge on PR #%d", prNumber)
 	p, _, err := c.gh.PullRequests.Get(ctx, c.owner, c.repo, prNumber)
 	if err != nil {
@@ -569,7 +569,7 @@ func (c *githubClient) EnableAutoMerge(ctx context.Context, prNumber int) error 
 	}
 	req, err := c.gh.NewRequest(ctx, http.MethodPost, "graphql", map[string]any{
 		"query":     enableAutoMergeMutation,
-		"variables": map[string]any{"id": p.GetNodeID()},
+		"variables": map[string]any{"id": p.GetNodeID(), "head": expectedHeadSHA},
 	})
 	if err != nil {
 		return fmt.Errorf("gh: %s: %w", op, err)

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loop-craft/gitloop/internal/audit"
 	"github.com/loop-craft/gitloop/internal/config"
 	"github.com/loop-craft/gitloop/internal/gh"
 	"github.com/loop-craft/gitloop/internal/gitx"
@@ -62,6 +63,44 @@ type fixture struct {
 	repo     *config.Repo
 	job      Job
 	reports  []string
+	// auditResult stands in for the real audit; audited records its calls.
+	auditResult func(ctx context.Context, c gh.Client, n int) (audit.Report, error)
+	audited     []int
+}
+
+// passingAudit is a passing task audit of the PR as GitHub reports it.
+func passingAudit(ctx context.Context, c gh.Client, n int) (audit.Report, error) {
+	pr, err := c.GetPR(ctx, n)
+	if err != nil {
+		return audit.Report{}, err
+	}
+	return audit.Report{Kind: audit.KindTask, Base: pr.Base, HeadSHA: pr.HeadSHA, Checks: []audit.Check{
+		{Name: audit.Lineage, Passed: true}, {Name: audit.Authority, Passed: true}, {Name: audit.Boundary, Passed: true},
+	}}, nil
+}
+
+// pushedHub tells the Fake what the runner pushed to origin before the PR
+// calls that GitHub would answer from the pushed branch.
+type pushedHub struct {
+	*gh.Fake
+	t      *testing.T
+	origin string
+}
+
+func (h pushedHub) sync(branch string) {
+	if sha := runGit(h.t, h.origin, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch); sha != "" {
+		h.SetBranch(branch, sha)
+	}
+}
+
+func (h pushedHub) FindPRByHead(ctx context.Context, head string) (*gh.PR, error) {
+	h.sync(head)
+	return h.Fake.FindPRByHead(ctx, head)
+}
+
+func (h pushedHub) CreatePR(ctx context.Context, in gh.NewPR) (gh.PR, error) {
+	h.sync(in.Head)
+	return h.Fake.CreatePR(ctx, in)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -109,7 +148,7 @@ func newFixture(t *testing.T) *fixture {
 		Criteria:     []string{"table exists", "has an email column"},
 		Merge:        plan.MergeReview,
 	}
-	return &fixture{
+	f := &fixture{
 		t:        t,
 		primary:  gitx.Repo{Dir: primary},
 		origin:   origin,
@@ -123,12 +162,20 @@ func newFixture(t *testing.T) *fixture {
 			Plan:  &plan.Plan{DecisionID: decision.Number, Summary: "Add profiles.", ArchitecturalContract: "docs/profiles.md"},
 			Task:  task,
 		},
+		auditResult: passingAudit,
 	}
+	prev := auditPR
+	t.Cleanup(func() { auditPR = prev })
+	auditPR = func(ctx context.Context, c gh.Client, n int) (audit.Report, error) {
+		f.audited = append(f.audited, n)
+		return f.auditResult(ctx, c, n)
+	}
+	return f
 }
 
 func (f *fixture) execute(ctx context.Context) Result {
 	f.t.Helper()
-	return f.executeWith(ctx, f.fake)
+	return f.executeWith(ctx, pushedHub{Fake: f.fake, t: f.t, origin: f.origin})
 }
 
 func (f *fixture) executeWith(ctx context.Context, c gh.Client) Result {
@@ -657,6 +704,9 @@ func TestExecute_MergeAutoRequiresRequiredCheck(t *testing.T) {
 		if c := f.fake.Comments(res.PR); len(c) != 0 {
 			t.Errorf("unexpected comments %q", c)
 		}
+		if !slices.Equal(f.audited, []int{res.PR}) {
+			t.Errorf("audited %v, want the PR once", f.audited)
+		}
 	})
 	t.Run("not required", func(t *testing.T) {
 		f := newFixture(t)
@@ -668,11 +718,71 @@ func TestExecute_MergeAutoRequiresRequiredCheck(t *testing.T) {
 		if f.fake.AutoMergeEnabled(res.PR) {
 			t.Error("auto-merge enabled without a required audit")
 		}
+		if len(f.audited) != 0 {
+			t.Errorf("audited %v although nothing would gate the merge", f.audited)
+		}
 		c := f.fake.Comments(res.PR)
 		if len(c) != 1 || !strings.Contains(c[0], "gitloop/audit") {
 			t.Errorf("comments %q should explain the missing check", c)
 		}
 	})
+}
+
+// A later run on the same commit can flip GitHub's gitloop/audit status, so the
+// runner audits the PR itself and enables auto-merge only on a passing task
+// audit of the base and commit it pushed.
+func TestExecute_AutoMergeNeedsOwnPassingAudit(t *testing.T) {
+	passWith := func(edit func(*audit.Report)) func(context.Context, gh.Client, int) (audit.Report, error) {
+		return func(ctx context.Context, c gh.Client, n int) (audit.Report, error) {
+			r, err := passingAudit(ctx, c, n)
+			edit(&r)
+			return r, err
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		result func(context.Context, gh.Client, int) (audit.Report, error)
+		want   []string // in the PR comment
+	}{
+		{"failing audit", passWith(func(r *audit.Report) {
+			r.Checks[2] = audit.Check{Name: audit.Boundary, Detail: "paths outside allowed_paths: @org/team ``` x"}
+		}), []string{"did not pass\n\n    gitloop/audit: task PR\n", "\n    FAIL Boundary: paths outside allowed_paths: @org/team ``` x\n"}},
+		{"audit error", func(context.Context, gh.Client, int) (audit.Report, error) {
+			return audit.Report{}, errors.New("rate limited")
+		}, []string{"could not run", "rate limited"}},
+		{"skipped audit", passWith(func(r *audit.Report) { *r = audit.Report{Kind: audit.KindSkipped, Base: r.Base, HeadSHA: r.HeadSHA} }),
+			[]string{"a skipped PR, not a task PR"}},
+		{"other base", passWith(func(r *audit.Report) { r.Base = "release" }),
+			[]string{`audited against "release", not "main"`}},
+		{"other commit", passWith(func(r *audit.Report) { r.HeadSHA = "0123abc" }),
+			[]string{"audited commit 0123abc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.job.Task.Merge = plan.MergeAuto
+			f.fake.SetRequiredCheck("main", "gitloop/audit")
+			f.auditResult = tc.result
+			res := f.run()
+			if res.Outcome != OutcomePROpen {
+				t.Fatalf("outcome %q: %s", res.Outcome, res.Reason)
+			}
+			if f.fake.AutoMergeEnabled(res.PR) {
+				t.Fatal("auto-merge enabled")
+			}
+			c := f.fake.Comments(res.PR)
+			if len(c) != 1 {
+				t.Fatalf("comments %q", c)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(c[0], w) {
+					t.Errorf("comment %q lacks %q", c[0], w)
+				}
+			}
+			if !strings.Contains(res.Reason, "auto-merge not enabled") || strings.Contains(res.Reason, "\n") {
+				t.Errorf("reason %q should be one line", res.Reason)
+			}
+		})
+	}
 }
 
 func TestExecute_RequiredCheckErrorLeavesPRForHuman(t *testing.T) {
@@ -703,6 +813,9 @@ func TestExecute_MergeReviewNeverEnables(t *testing.T) {
 	}
 	if f.fake.AutoMergeEnabled(res.PR) {
 		t.Error("auto-merge enabled for a review task")
+	}
+	if len(f.audited) != 0 {
+		t.Errorf("audited %v for a review task", f.audited)
 	}
 	if c := f.fake.Comments(res.PR); len(c) != 0 {
 		t.Errorf("unexpected comments %q", c)

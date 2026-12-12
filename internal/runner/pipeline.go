@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/loop-craft/gitloop/internal/audit"
 	"github.com/loop-craft/gitloop/internal/config"
 	"github.com/loop-craft/gitloop/internal/gh"
 	"github.com/loop-craft/gitloop/internal/gitx"
@@ -409,14 +410,20 @@ func (p *pipeline) prBody() string {
 	return b.String()
 }
 
+// auditPR is the audit the runner runs before enabling auto-merge. Tests swap it.
+var auditPR = audit.Run
+
 // applyMergePolicy enables auto-merge only for a merge: auto task whose base
-// requires the audit, since otherwise nothing would gate the merge. Anything
-// short of that leaves the PR for a human, with a comment saying why.
+// requires the audit, since otherwise nothing would gate the merge, and only
+// once the runner's own audit passes for the base and commit it pushed: GitHub
+// keeps one gitloop/audit status per commit, which a later run for some other
+// PR on the same commit can turn green. Anything short of that leaves the PR
+// for a human, with a comment saying why.
 func (p *pipeline) applyMergePolicy(ctx context.Context) {
 	if p.job.Task.Merge != plan.MergeAuto {
 		return
 	}
-	var why string
+	var why, report string
 	required, err := p.c.IsRequiredCheck(ctx, p.base, requiredCheck)
 	switch {
 	case err != nil:
@@ -424,7 +431,11 @@ func (p *pipeline) applyMergePolicy(ctx context.Context) {
 	case !required:
 		why = fmt.Sprintf("%s is not a required check on %s, so nothing would gate the merge", requiredCheck, p.base)
 	default:
-		err := p.c.EnableAutoMerge(ctx, p.pr)
+		why, report = p.ownAuditProblem(ctx)
+		if why != "" {
+			break
+		}
+		err := p.c.EnableAutoMerge(ctx, p.pr, p.head)
 		if err == nil {
 			return
 		}
@@ -433,9 +444,43 @@ func (p *pipeline) applyMergePolicy(ctx context.Context) {
 	p.note = "auto-merge not enabled, this PR needs a human to merge it: " + why
 	cleanup, cancel := p.cleanupContext(ctx)
 	defer cancel()
-	if err := p.c.Comment(cleanup, p.pr, "GitLoop: "+p.note); err != nil {
+	comment := "GitLoop: " + p.note
+	if report != "" {
+		comment += "\n\n" + codeBlock(report)
+	}
+	if err := p.c.Comment(cleanup, p.pr, comment); err != nil {
 		p.note += fmt.Sprintf(" (commenting on PR #%d failed: %v)", p.pr, err)
 	}
+}
+
+// ownAuditProblem audits the PR and returns why its verdict can't vouch for
+// auto-merge, or "" if it can, with the report of a failed audit.
+func (p *pipeline) ownAuditProblem(ctx context.Context) (why, report string) {
+	r, err := auditPR(ctx, p.c, p.pr)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("the runner's own %s could not run: %v", requiredCheck, err), ""
+	case r.Base != p.base:
+		return fmt.Sprintf("the PR was audited against %q, not %q", r.Base, p.base), ""
+	case r.HeadSHA != p.head:
+		return fmt.Sprintf("the PR's audited commit %s is not the pushed %s", r.HeadSHA, p.head), ""
+	case r.Kind != audit.KindTask:
+		return fmt.Sprintf("the runner's own %s saw a %s PR, not a task PR", requiredCheck, r.Kind), ""
+	case !r.Passed():
+		return fmt.Sprintf("the runner's own %s did not pass", requiredCheck), r.String()
+	}
+	return "", ""
+}
+
+// codeBlock indents text into a Markdown code block. Indenting, unlike a fence,
+// leaves PR-controlled text no closing delimiter to escape through, and it
+// keeps @mentions and links in it inert. Each line of a report is one check.
+func codeBlock(text string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		b.WriteString("    " + line + "\n")
+	}
+	return b.String()
 }
 
 // finish does what every run ends with, under contexts of its own: ctx may be

@@ -124,7 +124,9 @@ type Client interface {
 	// IsRequiredCheck returns false, nil for an unprotected branch and errors
 	// if protection can't be read.
 	IsRequiredCheck(ctx context.Context, branch, check string) (bool, error)
-	EnableAutoMerge(ctx context.Context, prNumber int) error
+	// EnableAutoMerge turns on auto-merge for PR prNumber, and refuses if its
+	// head is no longer expectedHeadSHA. It doesn't pin the later merge.
+	EnableAutoMerge(ctx context.Context, prNumber int, expectedHeadSHA string) error
 	// ActionsEventPolicies reports the repo's visibility and the Actions
 	// policies listed for it. Org and enterprise policies may be missing.
 	ActionsEventPolicies(ctx context.Context) (ActionsPolicies, error)

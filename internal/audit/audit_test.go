@@ -10,7 +10,6 @@ import (
 
 	"github.com/loop-craft/gitloop/internal/gh"
 	"github.com/loop-craft/gitloop/internal/plan"
-	"github.com/loop-craft/gitloop/internal/runner"
 	"github.com/loop-craft/gitloop/internal/state"
 )
 
@@ -100,7 +99,8 @@ func taskBody(decision int, key string) string {
 	return state.RenderBody("A task.", state.Meta{Kind: "task", Decision: decision, Key: key})
 }
 
-// addTaskPR creates a task issue and a PR from its real branch name, changing
+// addTaskPR creates a task issue and a PR from the branch name the runner gives it
+// (e2e checks the two agree), changing
 // one in-bounds file.
 func (fx *fixture) addTaskPR(t *testing.T, body string, labels []string) gh.PR {
 	t.Helper()
@@ -109,7 +109,7 @@ func (fx *fixture) addTaskPR(t *testing.T, body string, labels []string) gh.PR {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fx.addPR(t, runner.BranchName(decisionID, iss.Number, iss.Title), []plan.ChangedFile{{Path: "apps/api/main.go"}})
+	return fx.addPR(t, fmt.Sprintf("gitloop/d%d/t%d-build-api", decisionID, iss.Number), []plan.ChangedFile{{Path: "apps/api/main.go"}})
 }
 
 func (fx *fixture) addPR(t *testing.T, head string, files []plan.ChangedFile) gh.PR {
@@ -222,6 +222,25 @@ func TestRun_CleanTaskPRPasses(t *testing.T) {
 		t.Fatalf("kind = %q", r.Kind)
 	}
 	wantAllNamedChecks(t, r)
+}
+
+// The runner binds its verdict to what it pushed, so every report names the PR
+// state it judged.
+func TestRun_ReportNamesAuditedBaseAndHead(t *testing.T) {
+	fx := newTaskFixture(t, "backend")
+	r := run(t, fx)
+	if r.Base != "main" || r.HeadSHA != "head-of-"+fx.pr.Head {
+		t.Fatalf("task report base %q head %q", r.Base, r.HeadSHA)
+	}
+	fx.f.SetBranch("feature/x", "sha-x")
+	pr, err := fx.f.CreatePR(ctx, gh.NewPR{Title: "x", Head: "feature/x", Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.pr = pr
+	if r := run(t, fx); r.Kind != KindSkipped || r.Base != "main" || r.HeadSHA != "sha-x" {
+		t.Fatalf("skipped report %+v", r)
+	}
 }
 
 func TestRun_TaskBranchWithoutSlugPasses(t *testing.T) {

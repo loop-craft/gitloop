@@ -58,10 +58,13 @@ type Check struct {
 	Detail string
 }
 
-// Report is the outcome of auditing one PR.
+// Report is the outcome of auditing one PR. Base and HeadSHA are the PR's base
+// branch and head commit as GitHub reported them when the audit began.
 type Report struct {
-	Kind   string
-	Checks []Check
+	Kind    string
+	Checks  []Check
+	Base    string
+	HeadSHA string
 }
 
 // Passed reports whether the PR may merge. A skipped PR passes; anything else
@@ -111,6 +114,15 @@ func Run(ctx context.Context, c gh.Client, prNumber int) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("read PR #%d: %w", prNumber, err)
 	}
+	r, err := audit(ctx, c, prNumber, pr)
+	if err != nil {
+		return Report{}, err
+	}
+	r.Base, r.HeadSHA = pr.Base, pr.HeadSHA
+	return r, nil
+}
+
+func audit(ctx context.Context, c gh.Client, prNumber int, pr gh.PR) (Report, error) {
 	if pr.Head == "" {
 		return Report{}, fmt.Errorf("PR #%d: GitHub returned no head branch", prNumber)
 	}
