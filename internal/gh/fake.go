@@ -37,6 +37,7 @@ type Fake struct {
 	commitPRs map[string]int
 	teams     map[string]map[string]bool
 	required  map[string]map[string]bool
+	policies  ActionsPolicies
 	prFiles   map[int][]plan.ChangedFile
 	autoMerge map[int]bool
 	failures  map[string]*failure
@@ -191,6 +192,13 @@ func (f *Fake) SetRequiredCheck(branch, check string) {
 		f.required[branch] = map[string]bool{}
 	}
 	f.required[branch][check] = true
+}
+
+// SetActionsPolicies seeds what ActionsEventPolicies returns.
+func (f *Fake) SetActionsPolicies(p ActionsPolicies) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.policies = ActionsPolicies{Private: p.Private, Policies: slices.Clone(p.Policies)}
 }
 
 // SetPRFiles seeds what ListPRFiles returns for PR n.
@@ -641,6 +649,14 @@ func (f *Fake) IsRequiredCheck(ctx context.Context, branch, check string) (bool,
 		return false, err
 	}
 	return f.required[branch][check], nil
+}
+
+func (f *Fake) ActionsEventPolicies(ctx context.Context) (ActionsPolicies, error) {
+	defer f.mu.Unlock()
+	if err := f.enter(ctx, "ActionsEventPolicies"); err != nil {
+		return ActionsPolicies{}, err
+	}
+	return ActionsPolicies{Private: f.policies.Private, Policies: slices.Clone(f.policies.Policies)}, nil
 }
 
 func (f *Fake) EnableAutoMerge(ctx context.Context, prNumber int) error {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 
 	"github.com/loop-craft/gitloop/internal/config"
@@ -171,6 +172,7 @@ func checkGitHub(ctx context.Context, o DoctorOptions, repo *config.Repo) []Find
 			{Error, "auth", detail},
 			{Warning, "labels", "not checked: no GitHub access"},
 			{Warning, "required check", "not checked: no GitHub access"},
+			{Warning, "event policy", "not checked: no GitHub access"},
 		}
 	}
 	findings := make([]Finding, 0, 3)
@@ -187,7 +189,67 @@ func checkGitHub(ctx context.Context, o DoctorOptions, repo *config.Repo) []Find
 	} else {
 		findings = append(findings, Finding{OK, "auth", "GitHub API reachable"}, checkLabels(want, have))
 	}
-	return append(findings, checkRequired(ctx, o.Client, repo))
+	return append(findings, checkRequired(ctx, o.Client, repo), checkEventPolicy(ctx, o.Client))
+}
+
+// workflowEvents are the events gitloop's workflow needs GitHub to start it for.
+var workflowEvents = []string{"pull_request_target", "push"}
+
+// checkEventPolicy reports whether GitHub will start the workflow at all. Since
+// December 2026 GitHub blocks pull_request_target on public repos unless an
+// Actions policy allows it, and the audit never starting blocks every PR.
+func checkEventPolicy(ctx context.Context, c gh.Client) Finding {
+	const name = "event policy"
+	fix := fmt.Sprintf("add a repository policy under Settings > Actions > Policies that allows %s for %s",
+		strings.Join(workflowEvents, " and "), workflowFile)
+	p, err := c.ActionsEventPolicies(ctx)
+	if err != nil {
+		return Finding{Warning, name, fmt.Sprintf(
+			"couldn't read the repo's Actions policies: %v. On a public repo, GitHub won't run %s unless a policy allows it: %s",
+			err, auditCheck, fix)}
+	}
+	if p.Private {
+		return Finding{OK, name, "GitHub's default pull_request_target block applies only to public repos"}
+	}
+	var applicable []gh.ActionsPolicy
+	for _, pol := range p.Policies {
+		if pol.Active && pol.HasEventRule && policyCovers(pol, workflowFile) {
+			applicable = append(applicable, pol)
+		}
+	}
+	if len(applicable) == 0 {
+		return Finding{Warning, name, fmt.Sprintf(
+			"no repository Actions policy allows pull_request_target for %s, and GitHub blocks it by default on public repos, "+
+				"so %s never starts and no PR can merge: %s. Org and enterprise policies aren't read: if one allows it, "+
+				"this warning doesn't apply", workflowFile, auditCheck, fix)}
+	}
+	for _, pol := range applicable {
+		var missing []string
+		for _, e := range workflowEvents {
+			if !slices.Contains(pol.AllowedEvents, e) {
+				missing = append(missing, e)
+			}
+		}
+		if len(missing) > 0 {
+			return Finding{Error, name, fmt.Sprintf("Actions policy %q applies to %s but doesn't allow %s, so GitHub won't start it for those events: %s",
+				pol.Name, workflowFile, strings.Join(missing, " or "), fix)}
+		}
+	}
+	return Finding{OK, name, fmt.Sprintf("Actions policies allow %s for %s", strings.Join(workflowEvents, " and "), workflowFile)}
+}
+
+// policyCovers reports whether pol's workflow_path condition matches path. An
+// empty include list matches every workflow.
+func policyCovers(pol gh.ActionsPolicy, path string) bool {
+	match := func(globs []string) bool {
+		for _, g := range globs {
+			if ok, _ := doublestar.PathMatch(g, path); ok {
+				return true
+			}
+		}
+		return false
+	}
+	return (len(pol.Include) == 0 || match(pol.Include)) && !match(pol.Exclude)
 }
 
 func checkLabels(repo *config.Repo, have []string) Finding {

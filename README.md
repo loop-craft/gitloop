@@ -4,7 +4,22 @@ GitHub-native decisions and tasks for teams running coding agents. A lead resolv
 
 GitHub Issues and labels hold the state. The plan on the base branch is the only source of authority.
 
-This is the core loop MVP. **It has not yet been run against real GitHub.** See [Known limitations](#known-limitations).
+```mermaid
+flowchart LR
+    D["Decision issue"] -->|lead claims,<br/>deliberates| P["Plan PR"]
+    P -->|gitloop/audit passes,<br/>merge| S["CI: gitloop spawn"]
+    S --> T["Task issues"]
+    S --> DD["Delegated<br/>decision issues"]
+    DD -.->|same loop| D
+    T -->|gitloop start:<br/>agent in worktree| TP["Task PR"]
+    TP -->|gitloop/audit passes,<br/>merge| Done["Task closed,<br/>dependents released"]
+```
+
+## Status
+
+The core loop MVP is complete and covered by offline tests (`gh.Fake`, real git, stub agents).
+
+A first **live run against real GitHub has started** and is not finished. So far it found one problem, now fixed: since 2 December 2026 public repositories need an Actions policy before `pull_request_target` runs, without which the audit never starts ([setup step 4](#set-up-a-repository)). The rest of [Known limitations](#known-limitations) is still unverified. No release is tagged yet, so pin a commit hash for now.
 
 ## Install
 
@@ -35,7 +50,24 @@ Then:
 1. In `.gitloop/config.yml`, give each domain `users: [...]` or `team: org/slug`. Team domains need a `GITLOOP_ORG_TOKEN` repository secret, because the default token can't read team membership. Run `gitloop init` again with the same `--version` after adding domains, so that their labels exist.
 2. Commit and merge the generated files.
 3. Make `gitloop/audit` a required status check on the base branch.
-4. Run `gitloop doctor`. It exits non-zero only on errors.
+4. **On a public repository**, allow the workflow's events. Since 2 December 2026, GitHub blocks `pull_request_target` on public repositories unless an Actions policy allows it, and without it the audit never starts, so no PR can merge. Under **Settings > Actions > Policies**, add a policy that applies to `.github/workflows/gitloop.yml` and allows the `pull_request_target` and `push` events. Scope it to that one file, so that it allows nothing extra for your other workflows. With the API:
+
+   ```sh
+   gh api -X POST repos/OWNER/REPO/actions/policies --input - <<< '{"name": "gitloop", "enforcement": "active",
+     "conditions": {"workflow_path": {"include": [".github/workflows/gitloop.yml"], "exclude": []}},
+     "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target", "push"]}}]}'
+   ```
+
+   The workflow is safe to allow because it never checks out or runs the PR's code. Private repositories don't need this.
+5. Run `gitloop doctor`. It checks, among other things, that `gitloop/audit` is required and, where it can read them, that an Actions policy allows the workflow's events. It exits non-zero only on errors.
+
+The generated workflow has two jobs, both running the base branch's copy of the workflow:
+
+```mermaid
+flowchart LR
+    PR["PR opened / updated"] -->|pull_request_target| A["job gitloop/audit<br/>reads via API, never checks out the PR"]
+    M["push to base branch<br/>touching .gitloop/plans/**"] -->|push| SP["job spawn<br/>creates issues from merged plans"]
+```
 
 Each developer also writes `~/.gitloop/config.yml`:
 
@@ -73,6 +105,42 @@ Other commands: `decision list [--domain d]`, `decision release 42`, `decision d
 `resolve` removes the plan from your checkout once the branch is confirmed to hold it and the PR is open, and prints that it did, so that `git pull` works after the merge. Running it again with no local copy reports the open PR. To change the plan, run `decision session` again and resolve: the same PR updates. If another lead's PR is still open from the plan branch, as after a release and a new claim, `resolve` pushes nothing and asks you to close that PR first: it can't pass the audit once its author isn't an assignee.
 
 A blocked or failed task stays blocked, with a comment saying why, until someone runs `gitloop task release`. In `gitloop start`, the first interrupt stops claiming and waits for running tasks; the second cancels them and returns them to the pool.
+
+### Lifecycles
+
+Each issue carries exactly one `status:*` label. A decision:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> open: decision new / spawn
+    open --> in_progress: claim
+    in_progress --> open: release
+    in_progress --> resolved: plan PR merged, spawn
+    open --> dismissed: dismiss
+    in_progress --> dismissed: dismiss
+```
+
+A task:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> ready: spawn
+    ready --> claimed: start claims it
+    claimed --> running: agent runs
+    running --> testing: rebase, boundary ok, run checks
+    testing --> pr_open: push, open PR
+    pr_open --> [*]: PR merged, issue closed
+    running --> blocked: failure or conflict
+    testing --> blocked: failure or conflict
+    blocked --> ready: task release
+    claimed --> ready: interrupted
+    running --> ready: interrupted
+    testing --> ready: interrupted
+```
+
+A task waits in `ready` until every `depends_on` entry is complete.
 
 ## Plan schema: changes from the spec
 
@@ -132,6 +200,23 @@ Other corrections to the spec: `claude --prompt-file` doesn't exist, so use the 
 
 The audit only protects you if it is a required check.
 
+```mermaid
+flowchart LR
+    subgraph trusted["Trusted: base branch + GitHub records"]
+        Plan["merged plans"]
+        Cfg[".gitloop/config.yml"]
+        Author["PR author, assignees,<br/>team membership"]
+    end
+    subgraph untrusted["Untrusted: PR head"]
+        Diff["changed paths"]
+        OwnPlan["a plan PR's own plan file"]
+    end
+    trusted --> Audit{"gitloop/audit"}
+    untrusted --> Audit
+    Audit -->|lineage + authority + boundary| Pass["pass"]
+    Audit -->|anything else, or an error| Fail["fail"]
+```
+
 **Any other branch skips the audit and gets a green check.** A PR whose head isn't under `gitloop/` is skipped and passes, whatever it changes. An agent with your credentials can push out-of-bounds work to `feature-x` and get a green `gitloop/audit`, including changes to `.gitloop/config.yml`, which decides who holds authority, or to `.github/workflows/`. Require human review or code owners on non-gitloop PRs and on `.gitloop/` and `.github/`.
 
 Task PRs can't make those changes: `.gitloop/**` and `.github/workflows/**` are refused by the runner and the audit, whatever `allowed_paths` says, even with `merge: auto`. So a legitimate change to them needs an ordinary PR with human review, which is the path that skips the audit.
@@ -155,7 +240,7 @@ Not in this MVP:
 
 **Unverified against GitHub**
 
-- Not yet run against real GitHub. `refs/gitloop/claims/*` acceptance, the workflow, and the Trees-based symlink walk are unverified.
+- Not yet confirmed by the live run: `refs/gitloop/claims/*` acceptance, the workflow, and the Trees-based symlink walk.
 - A PR can likely add a workflow with a job named `gitloop/audit` that reports a passing check of the same name on the same commit (recalled GitHub behaviour, untested). Mitigate with code owners and required reviews on `.github/`, credentials without the `workflow` scope, or an org ruleset's required workflow.
 - From memory of GitHub's concurrency (unverified), three or more plan merges in quick succession can drop a pending spawn run, so a plan silently doesn't spawn. Recover by running `gitloop spawn` with no `--changed-since`.
 - **`base_branch` must be the repository's default branch.** Nothing enforces this. By GitHub's documentation, `Closes #N` only closes issues on merges into the default branch, so merged tasks would stay open and their dependents would wait. Also by its documentation, `GET /repos/{o}/{r}/commits/{sha}/pulls`, which provenance uses to find a plan's merged PR, returns only open PRs for a commit not on the default branch, so provenance would find nothing. Both behaviours come from documentation and are on the list to check in the first live run.

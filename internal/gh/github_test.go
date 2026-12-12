@@ -897,3 +897,70 @@ func TestGithubClient_ListLabelsPropagatesLaterPageError(t *testing.T) {
 		t.Fatalf("labels = %v, want error", got)
 	}
 }
+
+func TestGithubClient_ActionsEventPolicies(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r", replyWith(200, `{"private":false,"visibility":"public"}`))
+	// Shapes from GitHub's real responses in the live-run sandbox: the list
+	// omits conditions and rules, which only the per-policy read returns.
+	mux.HandleFunc("GET /repos/o/r/actions/policies", func(w http.ResponseWriter, r *http.Request) {
+		host := "http://" + r.Host
+		reply(w, 200, strings.ReplaceAll(`{"total_count":2,"policies":[
+			{"id":29455,"name":"gitloop audit and spawn","source_type":"Repository","enforcement":"active",
+			 "_links":{"self":{"href":"HOST/repos/o/r/actions/policies/29455"}}},
+			{"id":2,"name":"actors","source_type":"Organization","enforcement":"evaluate",
+			 "_links":{"self":{"href":"HOST/orgs/o/actions/policies/2"}}}]}`, "HOST", host))
+	})
+	mux.HandleFunc("GET /repos/o/r/actions/policies/29455", replyWith(200, `{"id":29455,"name":"gitloop audit and spawn",
+		"enforcement":"active","conditions":{"workflow_path":{"exclude":[],"include":[".github/workflows/gitloop.yml"]}},
+		"rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["pull_request_target","push"]}}]}`))
+	mux.HandleFunc("GET /orgs/o/actions/policies/2", replyWith(200, `{"id":2,"name":"actors","enforcement":"evaluate",
+		"rules":[{"type":"restrict_actions_actors","parameters":{"allowed_actors":[{"id":1,"type":"Team"}]}}]}`))
+	got, err := c.ActionsEventPolicies(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Private || len(got.Policies) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	p := got.Policies[0]
+	if p.Name != "gitloop audit and spawn" || !p.Active || !p.HasEventRule ||
+		strings.Join(p.Include, ",") != ".github/workflows/gitloop.yml" || len(p.Exclude) != 0 ||
+		strings.Join(p.AllowedEvents, ",") != "pull_request_target,push" {
+		t.Errorf("policy 0: %+v", p)
+	}
+	if q := got.Policies[1]; q.Name != "actors" || q.Active || q.HasEventRule || len(q.Include) != 0 {
+		t.Errorf("policy 1: %+v", q)
+	}
+}
+
+func TestGithubClient_ActionsEventPoliciesUnreadablePolicy(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r", replyWith(200, `{"private":false}`))
+	mux.HandleFunc("GET /repos/o/r/actions/policies", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, `{"total_count":1,"policies":[{"id":7,"_links":{"self":{"href":"http://`+r.Host+`/orgs/o/actions/policies/7"}}}]}`)
+	})
+	mux.HandleFunc("GET /orgs/o/actions/policies/7", replyWith(403, `{"message":"Must be an organization admin"}`))
+	if _, err := c.ActionsEventPolicies(context.Background()); err == nil || !strings.Contains(err.Error(), "organization admin") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGithubClient_ActionsEventPoliciesPrivate(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r", replyWith(200, `{"private":true,"visibility":"private"}`))
+	mux.HandleFunc("GET /repos/o/r/actions/policies", replyWith(200, `{"total_count":0,"policies":[]}`))
+	got, err := c.ActionsEventPolicies(context.Background())
+	if err != nil || !got.Private {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestGithubClient_ActionsEventPoliciesForbidden(t *testing.T) {
+	c, mux := testServer(t)
+	mux.HandleFunc("GET /repos/o/r", replyWith(200, `{"private":false}`))
+	mux.HandleFunc("GET /repos/o/r/actions/policies", replyWith(403, `{"message":"Must have admin rights to Repository."}`))
+	if _, err := c.ActionsEventPolicies(context.Background()); err == nil || !strings.Contains(err.Error(), "admin rights") {
+		t.Fatalf("err = %v", err)
+	}
+}

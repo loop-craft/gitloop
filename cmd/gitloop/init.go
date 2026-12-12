@@ -41,6 +41,7 @@ func runInit(ctx context.Context, w io.Writer, dir string, c gh.Client, clientEr
 		return err
 	}
 	fmt.Fprintln(w, "Wrote the gitloop config, .gitignore entries and CI workflow; existing config and workflow files were left alone. Review and commit them.")
+	fmt.Fprintln(w, "On a public repo, GitHub won't start the workflow until an Actions policy allows pull_request_target and push for .github/workflows/gitloop.yml; see the README.")
 	if c == nil {
 		fmt.Fprintf(w, "GitHub labels were not created: %v\nRun gitloop init again once authenticated.\n", clientErr)
 	}

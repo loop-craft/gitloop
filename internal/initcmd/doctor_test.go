@@ -25,6 +25,7 @@ func healthy(t *testing.T) (DoctorOptions, *gh.Fake) {
 		t.Fatal(err)
 	}
 	f.SetRequiredCheck("main", "gitloop/audit")
+	f.SetActionsPolicies(gh.ActionsPolicies{Policies: []gh.ActionsPolicy{allowGitloop}})
 	home := t.TempDir()
 	writeRel(t, home, "config.yml", "runner:\n  exec_command: claude -p < .gitloop/context.md\n")
 	return DoctorOptions{Dir: dir, Client: f, UserConfigPath: filepath.Join(home, "config.yml")}, f
@@ -107,6 +108,7 @@ func TestDoctor_NoClientStillRunsLocalChecks(t *testing.T) {
 	wantSeverity(t, findings, "user config", Warning, "--prompt-file")
 	wantSeverity(t, findings, "labels", Warning, "not checked")
 	wantSeverity(t, findings, "required check", Warning, "not checked")
+	wantSeverity(t, findings, "event policy", Warning, "not checked")
 }
 
 func TestDoctor_AuthFailureIsAnError(t *testing.T) {
@@ -264,4 +266,77 @@ func TestDoctor_UserConfigInvalidIsAnError(t *testing.T) {
 	o, _ := healthy(t)
 	writeRel(t, filepath.Dir(o.UserConfigPath), "config.yml", "nonsense: true\n")
 	wantSeverity(t, Doctor(ctx, o), "user config", Error)
+}
+
+// allowGitloop is the policy the README tells public repos to add.
+var allowGitloop = gh.ActionsPolicy{
+	Name: "gitloop", Active: true, Include: []string{".github/workflows/gitloop.yml"},
+	HasEventRule: true, AllowedEvents: []string{"pull_request_target", "push"},
+}
+
+func policyFinding(t *testing.T, p gh.ActionsPolicies) Finding {
+	t.Helper()
+	o, f := healthy(t)
+	f.SetActionsPolicies(p)
+	return find(t, Doctor(ctx, o), "event policy")
+}
+
+func TestDoctor_EventPolicy(t *testing.T) {
+	other := allowGitloop
+	other.Include = []string{".github/workflows/ci.yml"}
+	excluded := allowGitloop
+	excluded.Include = nil
+	excluded.Exclude = []string{"**/gitloop.yml"}
+	evaluate := allowGitloop
+	evaluate.Active = false
+	everyWorkflow := allowGitloop
+	everyWorkflow.Include = nil
+	globbed := allowGitloop
+	globbed.Include = []string{".github/workflows/*.yml"}
+	noPush := allowGitloop
+	noPush.AllowedEvents = []string{"pull_request_target"}
+	noTarget := allowGitloop
+	noTarget.Include = nil
+	noTarget.AllowedEvents = []string{"push", "pull_request"}
+	actorsOnly := gh.ActionsPolicy{Name: "actors", Active: true}
+
+	tests := []struct {
+		name   string
+		in     gh.ActionsPolicies
+		want   Severity
+		detail []string
+	}{
+		{"private repo", gh.ActionsPolicies{Private: true}, OK, []string{"public"}},
+		{"no policies", gh.ActionsPolicies{}, Warning,
+			[]string{"pull_request_target", "Settings > Actions > Policies", "never starts", "Org and enterprise"}},
+		{"policy for another workflow", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{other}}, Warning, nil},
+		{"gitloop.yml excluded", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{excluded}}, Warning, nil},
+		{"evaluate mode isn't enforced", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{evaluate}}, Warning, nil},
+		{"policy without an event rule", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{actorsOnly}}, Warning, nil},
+		{"exact path", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{allowGitloop}}, OK, nil},
+		{"every workflow", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{everyWorkflow}}, OK, nil},
+		{"glob", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{globbed}}, OK, nil},
+		{"push missing", gh.ActionsPolicies{Policies: []gh.ActionsPolicy{noPush}}, Error, []string{`"gitloop"`, "push"}},
+		{"pull_request_target missing beside an allowing policy",
+			gh.ActionsPolicies{Policies: []gh.ActionsPolicy{allowGitloop, noTarget}}, Error, []string{"pull_request_target"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := policyFinding(t, tt.in)
+			if f.Severity != tt.want {
+				t.Errorf("severity %s, want %s: %s", f.Severity, tt.want, f.Detail)
+			}
+			for _, d := range tt.detail {
+				if !strings.Contains(f.Detail, d) {
+					t.Errorf("detail %q lacks %q", f.Detail, d)
+				}
+			}
+		})
+	}
+}
+
+func TestDoctor_EventPolicyUnreadable(t *testing.T) {
+	o, f := healthy(t)
+	f.FailOn("ActionsEventPolicies", 0, errors.New("403 forbidden"))
+	wantSeverity(t, Doctor(ctx, o), "event policy", Warning, "couldn't", "403 forbidden", "pull_request_target")
 }

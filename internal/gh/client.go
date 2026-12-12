@@ -122,4 +122,28 @@ type Client interface {
 	// if protection can't be read.
 	IsRequiredCheck(ctx context.Context, branch, check string) (bool, error)
 	EnableAutoMerge(ctx context.Context, prNumber int) error
+	// ActionsEventPolicies reports the repo's visibility and the Actions
+	// policies listed for it. Org and enterprise policies may be missing.
+	ActionsEventPolicies(ctx context.Context) (ActionsPolicies, error)
+}
+
+// ActionsPolicies is what doctor needs to tell whether GitHub will start
+// gitloop's pull_request_target workflow. GitHub blocks that event on public
+// repos unless an Actions policy allows it.
+type ActionsPolicies struct {
+	Private  bool
+	Policies []ActionsPolicy
+}
+
+// ActionsPolicy is one Actions policy. Include and Exclude are its
+// workflow_path globs; an empty Include matches every workflow.
+type ActionsPolicy struct {
+	Name    string
+	Active  bool
+	Include []string
+	Exclude []string
+	// HasEventRule is true when the policy restricts events, and
+	// AllowedEvents then lists what it allows.
+	HasEventRule  bool
+	AllowedEvents []string
 }

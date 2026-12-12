@@ -471,6 +471,76 @@ func (c *githubClient) IsRequiredCheck(ctx context.Context, branch, check string
 	return false, nil
 }
 
+func (c *githubClient) ActionsEventPolicies(ctx context.Context) (ActionsPolicies, error) {
+	r, _, err := c.gh.Repositories.Get(ctx, c.owner, c.repo)
+	if err != nil {
+		return ActionsPolicies{}, wrap("read repository", err)
+	}
+	out := ActionsPolicies{Private: r.GetPrivate() || r.GetVisibility() == "internal"}
+	op := "list Actions policies"
+	req, err := c.gh.NewRequest(ctx, http.MethodGet,
+		fmt.Sprintf("repos/%s/%s/actions/policies?per_page=%d", c.owner, c.repo, perPage), nil)
+	if err != nil {
+		return out, fmt.Errorf("gh: %s: %w", op, err)
+	}
+	// The list omits conditions and rules, so each policy is read on its own.
+	var list struct {
+		Policies []struct {
+			Links struct {
+				Self struct {
+					Href string `json:"href"`
+				} `json:"self"`
+			} `json:"_links"`
+		} `json:"policies"`
+	}
+	if _, err := c.gh.Do(req, &list); err != nil {
+		return out, wrap(op, err)
+	}
+	for _, item := range list.Policies {
+		href := item.Links.Self.Href
+		if href == "" {
+			return out, fmt.Errorf("gh: %s: a policy has no self link", op)
+		}
+		req, err := c.gh.NewRequest(ctx, http.MethodGet, href, nil)
+		if err != nil {
+			return out, fmt.Errorf("gh: read Actions policy: %w", err)
+		}
+		var p struct {
+			Name        string `json:"name"`
+			Enforcement string `json:"enforcement"`
+			Conditions  struct {
+				WorkflowPath struct {
+					Include []string `json:"include"`
+					Exclude []string `json:"exclude"`
+				} `json:"workflow_path"`
+			} `json:"conditions"`
+			Rules []struct {
+				Type       string `json:"type"`
+				Parameters struct {
+					AllowedEvents []string `json:"allowed_events"`
+				} `json:"parameters"`
+			} `json:"rules"`
+		}
+		if _, err := c.gh.Do(req, &p); err != nil {
+			return out, wrap("read Actions policy "+href, err)
+		}
+		pol := ActionsPolicy{
+			Name:    p.Name,
+			Active:  p.Enforcement == "active",
+			Include: p.Conditions.WorkflowPath.Include,
+			Exclude: p.Conditions.WorkflowPath.Exclude,
+		}
+		for _, rule := range p.Rules {
+			if rule.Type == "restrict_action_events" {
+				pol.HasEventRule = true
+				pol.AllowedEvents = append(pol.AllowedEvents, rule.Parameters.AllowedEvents...)
+			}
+		}
+		out.Policies = append(out.Policies, pol)
+	}
+	return out, nil
+}
+
 const enableAutoMergeMutation = `mutation($id: ID!) {
   enablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
 }`
