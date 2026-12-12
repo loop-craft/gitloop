@@ -398,3 +398,67 @@ func TestLabelsFor_StatusLabelsAreKnownToState(t *testing.T) {
 		}
 	}
 }
+
+func TestRun_RepeatedRejectionCommentsOnce(t *testing.T) {
+	f, repo, p := fixture(t)
+	p.SpawnedTasks[0].Domain = "nonesuch"
+	for i := range 2 {
+		_, err := Run(ctx, f, repo, p, "main")
+		if !errors.Is(err, ErrRejected) {
+			t.Fatalf("run %d: err = %v, want ErrRejected", i, err)
+		}
+	}
+	if c := f.Comments(specID); len(c) != 1 {
+		t.Fatalf("comments %q, want one", c)
+	}
+}
+
+func TestRun_ProvenanceDenialIsRejected(t *testing.T) {
+	f, repo, p := fixture(t)
+	f.SetCommitPR("c1", 999) // no such PR: the commit has no merged PR
+	_, err := Run(ctx, f, repo, p, "main")
+	if !errors.Is(err, ErrRejected) || !errors.Is(err, authority.ErrDenied) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRun_APIErrorIsNotRejected(t *testing.T) {
+	f, repo, p := fixture(t)
+	f.FailOn("LastCommitForPath", 0, errors.New("boom"))
+	if _, err := Run(ctx, f, repo, p, "main"); err == nil || errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRun_CommentListErrorIsNotRejected(t *testing.T) {
+	f, repo, p := fixture(t)
+	p.SpawnedTasks[0].Domain = "nonesuch"
+	f.FailOn("ListComments", 0, errors.New("boom"))
+	if _, err := Run(ctx, f, repo, p, "main"); err == nil || errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if c := f.Comments(specID); len(c) != 0 {
+		t.Fatalf("comments %q", c)
+	}
+}
+
+func TestRun_RejectionMatchesCommentDespiteLineEndings(t *testing.T) {
+	f, repo, p := fixture(t)
+	p.SpawnedTasks[0].Domain = "nonesuch"
+	if _, err := Run(ctx, f, repo, p, "main"); !errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	// Replace the comment with what GitHub might return for it.
+	posted := f.Comments(specID)[0]
+	f2, repo2, p2 := fixture(t)
+	p2.SpawnedTasks[0].Domain = "nonesuch"
+	if err := f2.Comment(ctx, specID, strings.ReplaceAll(posted, "\n", "\r\n")+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(ctx, f2, repo2, p2, "main"); !errors.Is(err, ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if c := f2.Comments(specID); len(c) != 1 {
+		t.Fatalf("comments %q, want the one already there", c)
+	}
+}

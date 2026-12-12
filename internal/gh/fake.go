@@ -425,6 +425,19 @@ func (f *Fake) Comment(ctx context.Context, n int, body string) error {
 	return nil
 }
 
+func (f *Fake) ListComments(ctx context.Context, n int) ([]string, error) {
+	defer f.mu.Unlock()
+	if err := f.enter(ctx, "ListComments"); err != nil {
+		return nil, err
+	}
+	_, isIssue := f.issues[n]
+	_, isPR := f.prs[n]
+	if !isIssue && !isPR {
+		return nil, fmt.Errorf("gh.Fake: list comments on #%d: %w", n, ErrNotFound)
+	}
+	return slices.Clone(f.comments[n]), nil
+}
+
 func (f *Fake) CloseIssue(ctx context.Context, n int, reason string) error {
 	defer f.mu.Unlock()
 	if err := f.enter(ctx, "CloseIssue"); err != nil {

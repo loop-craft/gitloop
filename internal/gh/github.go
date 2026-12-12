@@ -211,6 +211,22 @@ func (c *githubClient) Comment(ctx context.Context, n int, body string) error {
 	return nil
 }
 
+func (c *githubClient) ListComments(ctx context.Context, n int) ([]string, error) {
+	opts := &github.IssueListCommentsOptions{
+		Sort:        github.Ptr("created"),
+		Direction:   github.Ptr("asc"),
+		ListOptions: github.ListOptions{PerPage: perPage},
+	}
+	var out []string
+	for cm, err := range c.gh.Issues.ListCommentsIter(ctx, c.owner, c.repo, n, opts) {
+		if err != nil {
+			return nil, wrap(fmt.Sprintf("list comments on #%d", n), err)
+		}
+		out = append(out, cm.GetBody())
+	}
+	return out, nil
+}
+
 func (c *githubClient) CloseIssue(ctx context.Context, n int, reason string) error {
 	state := "closed"
 	_, _, err := c.gh.Issues.Update(ctx, c.owner, c.repo, n, github.UpdateIssueRequest{State: &state, StateReason: &reason})
